@@ -1,91 +1,53 @@
-"""PRQ-10 documentary tests: no learner, register, witness or run instantiated."""
-import copy
-import importlib.util
+"""Run the historical PRQ-10 tests with the code and data they bind."""
 import io
-import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+import tracemalloc
 import unittest
 import zipfile
 
-ROOT=Path(__file__).resolve().parents[1]
-HISTORICAL_CHECKOUT="387b534cdf12efa615c0c6b4f061178d431694ba"
-spec=importlib.util.spec_from_file_location("prq10_verify",ROOT/"research/qualification/eca01_prq10_verify.py")
-audit=importlib.util.module_from_spec(spec)
-spec.loader.exec_module(audit)
+
+ROOT = Path(__file__).resolve().parents[1]
+HISTORICAL_CHECKOUT = "387b534cdf12efa615c0c6b4f061178d431694ba"
+
+HISTORICAL_TEST_RUNNER = """
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path.cwd() / "src"))
+suite = unittest.defaultTestLoader.discover("tests", pattern="test_eca01_prq10.py")
+if suite.countTestCases() != 6:
+    raise SystemExit("Expected all six historical PRQ-10 tests")
+result = unittest.TextTestRunner().run(suite)
+sys.exit(not result.wasSuccessful() or bool(result.skipped))
+"""
 
 
 class PRQ10Tests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        # The HOLD verifier binds the historical bytes, not the current revision.
-        tmp=tempfile.TemporaryDirectory()
-        cls.addClassCleanup(tmp.cleanup)
-        cls.root=Path(tmp.name)
-        archive=subprocess.check_output(
-            ["git","archive","--format=zip",HISTORICAL_CHECKOUT],cwd=ROOT)
-        with zipfile.ZipFile(io.BytesIO(archive)) as snapshot:
-            snapshot.extractall(cls.root)
-
-    def setUp(self):
-        self.record=json.loads((self.root/audit.REGISTER).read_text())
-
-    def test_exact_baseline_and_hold(self):
-        result=audit.verify(self.root,self.record)
-        self.assertEqual(result["documentary_verification"],"PASS")
-        self.assertEqual(result["decision"],"HOLD-NOT-AUTHORIZED")
-        self.assertEqual(result["open_obligations"],31)
-        self.assertEqual(result["pilot_interactions_executed_by_verifier"],0)
-        self.assertFalse(result["pilot_authorized"])
-
-    def test_reject_authority_or_caps(self):
-        for key,value in (("pilot_authorized",True),("owner_release_reference","htb"),
-                          ("disposition","GO"),("pilot_orchestrator_qualified",True),
-                          ("target_host","invented")):
-            r=copy.deepcopy(self.record); r[key]=value
-            with self.assertRaises(ValueError): audit.verify(self.root,r)
-        r=copy.deepcopy(self.record); r["design"]["resource_caps"]["max_machine_seconds"]=1
-        with self.assertRaises(ValueError): audit.verify(self.root,r)
-
-    def test_reject_removed_or_fake_closed_obligation(self):
-        r=copy.deepcopy(self.record); r["obligations"].pop()
-        with self.assertRaisesRegex(ValueError,"obligation"): audit.verify(self.root,r)
-        r=copy.deepcopy(self.record); r["obligations"][0]["status"]="PASS"
-        with self.assertRaisesRegex(ValueError,"closure"): audit.verify(self.root,r)
-        r=copy.deepcopy(self.record); r["gates"][-1]["status"]="PASS"
-        with self.assertRaisesRegex(ValueError,"Gate"): audit.verify(self.root,r)
-
-    def test_reject_cycle_and_missing_dependency_link(self):
-        r=copy.deepcopy(self.record)
-        by={x["id"]:x for x in r["obligations"]}
-        by["OC01"]["depends_on"]=["OC11"]
-        with self.assertRaisesRegex(ValueError,"Cyclic"): audit.verify(self.root,r)
-        r=copy.deepcopy(self.record)
-        by={x["id"]:x for x in r["obligations"]}
-        by["REL07"]["depends_on"]=[]
-        with self.assertRaisesRegex(ValueError,"snapshot changed"): audit.verify(self.root,r)
-
-    def test_tampered_blob_or_path(self):
-        r=copy.deepcopy(self.record); r["baseline_inventory"][0]["git_blob"]="0"*40
-        with self.assertRaisesRegex(ValueError,"tree mismatch"): audit.verify(self.root,r)
-        r=copy.deepcopy(self.record); r["baseline_inventory"][0]["path"]="../outside"
-        with self.assertRaisesRegex(ValueError,"Unsafe path"): audit.verify(self.root,r)
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp)
-            for item in self.record["baseline_inventory"]:
-                dest=root/item["path"]; dest.parent.mkdir(parents=True,exist_ok=True)
-                dest.write_bytes((self.root/item["path"]).read_bytes())
-            altered=root/self.record["baseline_inventory"][0]["path"]
-            altered.write_bytes(altered.read_bytes()+b"\n")
-            with self.assertRaisesRegex(ValueError,"content mismatch"): audit.verify(root,self.record)
-
-    def test_seed_freeze_not_pilot_release(self):
-        r=copy.deepcopy(self.record); r["design"]["runs"]=159
-        with self.assertRaisesRegex(ValueError,"Design"): audit.verify(self.root,r)
-        r=copy.deepcopy(self.record); r["roles"]["custodian"]="fabricated"
-        with self.assertRaisesRegex(ValueError,"role"): audit.verify(self.root,r)
+    def test_historical_hold_and_tamper_checks(self):
+        git_env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"}
+        archive = subprocess.check_output(
+            ["git", "archive", "--format=zip", HISTORICAL_CHECKOUT],
+            cwd=ROOT, env=git_env, timeout=30,
+        )
+        with tempfile.TemporaryDirectory() as checkout:
+            with zipfile.ZipFile(io.BytesIO(archive)) as snapshot:
+                snapshot.extractall(checkout)
+            # Ignore the parent working tree's PYTHONPATH and import cache.
+            command = [sys.executable, "-I", "-S", "-B", "-W", "always::ResourceWarning"]
+            if tracemalloc.is_tracing():
+                command.extend(["-X", f"tracemalloc={tracemalloc.get_traceback_limit()}"])
+            result = subprocess.run(
+                [*command, "-c", HISTORICAL_TEST_RUNNER], cwd=checkout, timeout=120,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            )
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("ResourceWarning:", result.stdout)
 
 
-if __name__=="__main__":
+if __name__ == "__main__":
     unittest.main()

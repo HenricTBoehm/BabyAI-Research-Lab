@@ -1,5 +1,6 @@
 import copy
 from collections import Counter, deque
+from contextlib import closing
 import json
 import math
 from pathlib import Path
@@ -144,7 +145,7 @@ class PersistenceTests(unittest.TestCase):
     def test_replay_rejects_rehashed_invalid_event(self):
         self.invoke("run", 2)
         db, receipt = self.paths("run")
-        with sqlite3.connect(db) as conn:
+        with closing(sqlite3.connect(db)) as conn, conn:
             manifest, _, _ = conn.execute("SELECT manifest,count,head FROM meta").fetchone()
             head = digest(json.loads(manifest))
             for step, payload, _ in conn.execute("SELECT step,payload,head FROM events ORDER BY step").fetchall():
@@ -162,7 +163,7 @@ class PersistenceTests(unittest.TestCase):
     def test_tail_truncation(self):
         self.invoke("run", 5)
         db, receipt = self.paths("run")
-        with sqlite3.connect(db) as conn:
+        with closing(sqlite3.connect(db)) as conn, conn:
             conn.execute("DELETE FROM events WHERE step=5")
         with self.assertRaises(IntegrityError):
             self.invoke("run", 6)
@@ -170,7 +171,7 @@ class PersistenceTests(unittest.TestCase):
     def test_coordinated_internal_truncation(self):
         self.invoke("run", 5)
         db, receipt = self.paths("run")
-        with sqlite3.connect(db) as conn:
+        with closing(sqlite3.connect(db)) as conn, conn:
             head = conn.execute("SELECT head FROM events WHERE step=4").fetchone()[0]
             conn.execute("DELETE FROM events WHERE step=5")
             conn.execute("UPDATE meta SET count=4, head=?", (head,))
@@ -181,7 +182,7 @@ class PersistenceTests(unittest.TestCase):
         for name, sql in (("gap", "DELETE FROM events WHERE step=2"),
                           ("mutation", "UPDATE events SET payload='{}' WHERE step=2")):
             self.invoke(name, 5)
-            with sqlite3.connect(self.paths(name)[0]) as conn:
+            with closing(sqlite3.connect(self.paths(name)[0])) as conn, conn:
                 conn.execute(sql)
             with self.assertRaises(IntegrityError):
                 self.invoke(name, 6)
@@ -222,7 +223,7 @@ class PersistenceTests(unittest.TestCase):
         original = Learner.commit
         db, receipt = self.paths("run")
         def checked(self, *args):
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 self_count = conn.execute("SELECT count FROM meta").fetchone()[0]
             assert self_count > sum(sum(c.values()) for c in self.counts.values())
             assert json.loads(receipt.read_text())["count"] == self_count

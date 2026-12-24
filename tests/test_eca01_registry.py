@@ -1,3 +1,4 @@
+from contextlib import closing
 import csv
 import json
 from pathlib import Path
@@ -169,7 +170,7 @@ class RegisterTests(unittest.TestCase):
         changed["assignments"].pop()
         with self.assertRaises(IntegrityError):
             self.register(plan=changed)
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             conn.execute("DELETE FROM events")
         with self.assertRaises(IntegrityError):
             self.register()

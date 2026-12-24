@@ -1,0 +1,835 @@
+{
+  "schema": "eca01-prq10-hold-register-v1",
+  "date": "2026-12-24",
+  "disposition": "HOLD-NOT-AUTHORIZED",
+  "pilot_authorized": false,
+  "owner_release_reference": null,
+  "bound_main": {
+    "commit": "d3b1fc492e27122760bbd1297a2f50b0da73570d",
+    "tree": "d0bb7392d504e0fa39c1912727a9aa8fb9b28018",
+    "ci_run": 51542475183,
+    "ci_conclusion": "success",
+    "blob_count": 55
+  },
+  "baseline_inventory": [
+    {
+      "path": ".github/workflows/tests.yml",
+      "git_blob": "507ca9678f13118dd3571a87bfac34ac71e5490b",
+      "mode": "100644",
+      "sha256": "4b9b71f6a91a5af73458bdd321d71c60d1aa8261a9e829eebbb9b03decca797b"
+    },
+    {
+      "path": ".gitignore",
+      "git_blob": "ecae180abe76842123eba14fa60e4270874bd65d",
+      "mode": "100644",
+      "sha256": "fa43b560fa63f5f4aca495af09513c782dca4c6da4f3f579742e7d9df63f35ad"
+    },
+    {
+      "path": "AGENTS.md",
+      "git_blob": "1df95c3259672d9d13c2df9749c9aca2d42d1ca5",
+      "mode": "100644",
+      "sha256": "5d9593593c78135802fd7161985fdc0261928453d2547955f53903b081c6cdcf"
+    },
+    {
+      "path": "LICENSE",
+      "git_blob": "f996fdd29ae2059a41d47a30e5b62d366d6ef847",
+      "mode": "100644",
+      "sha256": "fd0f2c0d05bc759477edbbffda71796b522c5658f8cff7d89dc32a07bbb29643"
+    },
+    {
+      "path": "README.md",
+      "git_blob": "53bb292bf8fa6d84fa0aefcde9bde70f8c105b32",
+      "mode": "100644",
+      "sha256": "8d9df35e17696ece55222f7748a71bc5421ceb144f544378d60c41594f269278"
+    },
+    {
+      "path": "pyproject.toml",
+      "git_blob": "d4516dde7e50c36912b5e9b2b6573645acab1acb",
+      "mode": "100644",
+      "sha256": "c3668e0e994eda494fb8a526affcc05ec97e7fbe696d8eafab9d808706646b6b"
+    },
+    {
+      "path": "research/ECA-00-Verification-2026-12-24.md",
+      "git_blob": "4b601279dede25e896235702403d23cc9b294c28",
+      "mode": "100644",
+      "sha256": "c3c87dbcb952de0e0abc4086bd6aab83a85c125766e6ae1e2359bb709f0207b1"
+    },
+    {
+      "path": "research/ECA-00.md",
+      "git_blob": "9697273e4f2eb495e0da58c8b976e82039554970",
+      "mode": "100644",
+      "sha256": "d9d9232ca5bd3c42c63c2458853bc92c6f79ed77c6113d5da83afa6f8a449724"
+    },
+    {
+      "path": "research/ECA-01-Custody-Hardening-PRQ-F01-v0.1.0.md",
+      "git_blob": "9c9319d314106b55ab5fc881f49036d5fa246fb6",
+      "mode": "100644",
+      "sha256": "2ad0c229dc763cf381736fbb67b7efa0539f5eb916c08c71c5513e2b8d7084ac"
+    },
+    {
+      "path": "research/ECA-01-Implementation-v0.1.0.md",
+      "git_blob": "421015b69593c95fa103f1c842cb530e8cfefb66",
+      "mode": "100644",
+      "sha256": "de5ae5ea8d59f5aab867aad321deafaf32e8278ef21cbab8e303fd06afbb098c"
+    },
+    {
+      "path": "research/ECA-01-Learning-Progress-Preparation-v0.1.0.md",
+      "git_blob": "273acf696237cd3204efb991e958ecdcc8b543bc",
+      "mode": "100644",
+      "sha256": "7254c595cec52ea8f771b4e1fce5714c978d8823c0774053016361b1dba355dc"
+    },
+    {
+      "path": "research/ECA-01-PRQ-05-Seed-Freeze-v2.json",
+      "git_blob": "c16e58181b4de1a298d9100ea2ca39fbd963e45d",
+      "mode": "100644",
+      "sha256": "495b36e61982e27b9e8a30359c9709a41d51bb303fe358b823aa102a05f78c61"
+    },
+    {
+      "path": "research/ECA-01-PRQ-05-Seed-Freeze-v2.md",
+      "git_blob": "6408655a47799f6deb1168e540fbabc952fcb3f2",
+      "mode": "100644",
+      "sha256": "16a70b979b917c46a5d29274135005051edb5a54728bd70d421f46521e9139f6"
+    },
+    {
+      "path": "research/ECA-01-PRQ-07-Offline-Custody-Qualification-Procedure-v0.1.0.md",
+      "git_blob": "9c7b62e045e3ba77a07b10e8da2b84dc01c99388",
+      "mode": "100644",
+      "sha256": "f3883b9bc2be92b2de60bd41c03d1d9d095b6267e51031c2fd5fd673017dc998"
+    },
+    {
+      "path": "research/ECA-01-PRQ-08-Resource-Qualification-v0.1.0.md",
+      "git_blob": "2c69ca197e093a7aa2e9367c7e08f936d29a1bde",
+      "mode": "100644",
+      "sha256": "3011b0f1db40dfd26c3bf682b310973620e531adde1c33c844b0cce796a87306"
+    },
+    {
+      "path": "research/ECA-01-PRQ-09-Decision-Rules-v0.1.0-CANDIDATE.json",
+      "git_blob": "308f2476b4aed73fef1329c746a606b0d29dea53",
+      "mode": "100644",
+      "sha256": "45886f5de45ef3da190ae8e84b74ec8cd54ec200c5c8922abd9f7b58ede81753"
+    },
+    {
+      "path": "research/ECA-01-PRQ-09-Execution-Order-v0.1.0-CANDIDATE.csv",
+      "git_blob": "395ed406e67e0458b1cd6bf78e3b230aae821b6a",
+      "mode": "100644",
+      "sha256": "f142ee3d1d143fa11b51394ca9c22e8e5c69a27eaed4ac7055b76333ab9441d6"
+    },
+    {
+      "path": "research/ECA-01-PRQ-09-Prospective-Analysis-and-Decision-Rules-v0.1.0.md",
+      "git_blob": "7051578d0ec1a6ae0e8f5e58734e79ec09bab1a0",
+      "mode": "100644",
+      "sha256": "c6f6c28140f502615c08fe6a002368d75a4b3ccf7efb025766030df3b7aa9862"
+    },
+    {
+      "path": "research/ECA-01-PRQ-F02-Development-Roster-v2.csv",
+      "git_blob": "d10a434c84d5ebe3d45c89db0f55a15feedd9742",
+      "mode": "100644",
+      "sha256": "50f7c9f5388213f2fddd99e6bcd21bbdc40851b33babac2cde35351c9bcc56a1"
+    },
+    {
+      "path": "research/ECA-01-PRQ-F02-Historical-Seed-Inventory.json",
+      "git_blob": "d38f16b1e3a9fec327de7e2d026963c36fe3f187",
+      "mode": "100644",
+      "sha256": "767c975a6a2bff43143f873a711cf61b87e7c99109a013bbd49fb285473105fa"
+    },
+    {
+      "path": "research/ECA-01-PRQ-F02-Pilot-Roster-v2-CANDIDATE.csv",
+      "git_blob": "338b64a4a797b99675729e492fd4638a1949c546",
+      "mode": "100644",
+      "sha256": "5d0b902a0dcfe4438dba103f3fc8b3ed8cedb3f91900eaa1266da257974b3af0"
+    },
+    {
+      "path": "research/ECA-01-Pilot-Readiness-Qualification-v0.1.0.md",
+      "git_blob": "f53a626e47f2a832e57b71df90098b2197fce0ae",
+      "mode": "100644",
+      "sha256": "2a75eac6e96e41b2343f89734bbe992d80c5889480611a0e2c7bc2504b1ce5fa"
+    },
+    {
+      "path": "research/ECA-01-Seed-Namespace-Separation-PRQ-F02-v0.1.0.md",
+      "git_blob": "a34f65ad3a0582423dff4b70e17919a92d5ad3aa",
+      "mode": "100644",
+      "sha256": "10319c44d49b84963017027edbe5cd97685cdd708a28c3508e0898b546b9aa64"
+    },
+    {
+      "path": "research/ECA-01-T13-Assignment-Roster.csv",
+      "git_blob": "93c51a28d7356a58f1839a4bd1a076f4397d8c20",
+      "mode": "100644",
+      "sha256": "46934e37dd1a0bfe1211b45a2e1eedb0c992ecf7bed8716a8fd26d60e44c19bb"
+    },
+    {
+      "path": "research/ECA-01-T13-Study-Register-v0.1.0.md",
+      "git_blob": "1be295da44f9bfc8112e99fbb3cbfd5a988a4c81",
+      "mode": "100644",
+      "sha256": "c9c6525fd053c0a9157b553b6fee73c9a35558cab1c8d9f78d4f8d17587ac411"
+    },
+    {
+      "path": "research/qualification/eca01_readiness_audit.py",
+      "git_blob": "516b4af829933d5a30d186110fa8525461c34d64",
+      "mode": "100644",
+      "sha256": "67b010d16029d9e7701c40ad45d070be2540f7bf2b74eddd1ca6d517a738b817"
+    },
+    {
+      "path": "src/babyai/__init__.py",
+      "git_blob": "c0686060696cd669d3b4f4a3a4ec8950f3a29775",
+      "mode": "100644",
+      "sha256": "17c1f44764d6c00a5b78c74797efe6ae5d2e44938e555422b82c3187b35a8b4b"
+    },
+    {
+      "path": "src/babyai/__main__.py",
+      "git_blob": "afc40c0a530b7992a9454d67e54a7c257afee41e",
+      "mode": "100644",
+      "sha256": "171767554331d843ce5b780c47fb4c710f6c65d44e4b4e004f2b6e3299deffa6"
+    },
+    {
+      "path": "src/babyai/agent.py",
+      "git_blob": "73fdbb633a4593c497cb19cd1023a7244109b0e9",
+      "mode": "100644",
+      "sha256": "a1394b8bbee3f03c0090d29f2b1b94e0e37068650303713671da9edd4f2c5009"
+    },
+    {
+      "path": "src/babyai/contract.py",
+      "git_blob": "0a13e77d17a4d266eaa429c89c17e5b1fc0924a5",
+      "mode": "100644",
+      "sha256": "962a34f7199da4067a512f96273d04051563142e9741df4876d4b3c08aba21c4"
+    },
+    {
+      "path": "src/babyai/eca01/__init__.py",
+      "git_blob": "48ba63e413736b6842c7bf2b6c7ea743202432ff",
+      "mode": "100644",
+      "sha256": "4db81067dcff025cb5e6fadb55d0a71ef28351b95b739ff3b1963a220e1cf90e"
+    },
+    {
+      "path": "src/babyai/eca01/__main__.py",
+      "git_blob": "071fbac88eb83902c9b95f7e758af8cfab56b066",
+      "mode": "100644",
+      "sha256": "53991f9f6d5d479787c035f3e222942c5b97bb981c145b563240bcc4a5a7a461"
+    },
+    {
+      "path": "src/babyai/eca01/evaluator.py",
+      "git_blob": "892b5c82fea3da8ab252f1bc0e173229f12278c3",
+      "mode": "100644",
+      "sha256": "86578ab1fa7eac86084d8322d8e838c55ae511616c20674112a4c9f8fc2c88df"
+    },
+    {
+      "path": "src/babyai/eca01/experiment.py",
+      "git_blob": "d55e55b17578a2faccdb46a63a018b12d29b53d5",
+      "mode": "100644",
+      "sha256": "b5321ae1d49dddcff26ef1383a28ff6d2bdc5b7efeb33dd8e862dd4326182cfe"
+    },
+    {
+      "path": "src/babyai/eca01/fixtures.py",
+      "git_blob": "edc22d570f98087c00b3117b8f7653f29a79cedb",
+      "mode": "100644",
+      "sha256": "07060b0a5938f7c585922144fc64bb4d348e9482c9a25793448ce59385f5b292"
+    },
+    {
+      "path": "src/babyai/eca01/journal.py",
+      "git_blob": "ab80dabfda9fef1cb9ad928d26e76257c137a4d0",
+      "mode": "100644",
+      "sha256": "35c7b9c99bdd8639bb761ca0a739487e71954f6e5e6de6f80ff49fd7d76a5a09"
+    },
+    {
+      "path": "src/babyai/eca01/learner.py",
+      "git_blob": "937fb9c4f56cb38841fcd7773ce05ba394040f1f",
+      "mode": "100644",
+      "sha256": "862d35c594969413a74e00bab8df624482e5c60cfbf28ae9019868a0e276a161"
+    },
+    {
+      "path": "src/babyai/eca01_analysis.py",
+      "git_blob": "bbe17a9e6971149fa2b369f28d80538bd87cdf4a",
+      "mode": "100644",
+      "sha256": "70bdee12fccd99a3f6a1668a07197b42a2b702ac562c40c4731283625e17412c"
+    },
+    {
+      "path": "src/babyai/eca01_custody.py",
+      "git_blob": "d7ff2295d3d62f3a525f3242becccae87775be0e",
+      "mode": "100644",
+      "sha256": "2dab4899ee70d6ac4c9d16b3ede510fff8828f2deb32d673b0c107ab5ab1b3c1"
+    },
+    {
+      "path": "src/babyai/eca01_custody_preflight.py",
+      "git_blob": "e3c9f632439fdbfa3b9058690f73ef3d013fda79",
+      "mode": "100644",
+      "sha256": "9cc3e1c1df780e3446bd99bf4d0e46d3f6f1ed06dbb901ee95fefd8fe87c2ae5"
+    },
+    {
+      "path": "src/babyai/eca01_hardened.py",
+      "git_blob": "10b066809f6f5235d520158a7900970732a49132",
+      "mode": "100644",
+      "sha256": "0c5a14685a6639e3ab2369ede6992ce765ad91bb9c9bf6330274bf3f59641737"
+    },
+    {
+      "path": "src/babyai/eca01_registry.py",
+      "git_blob": "de9ccb4377ee37685069c9c4614f323048e4dbfd",
+      "mode": "100644",
+      "sha256": "61c8c75cd049f70b2f6b2aa2389be58436160c42aa07ff7d2e2c5a5103b57f8b"
+    },
+    {
+      "path": "src/babyai/eca01_resources.py",
+      "git_blob": "35125b90a85b16878b18c3efe6795e1d7efe16e3",
+      "mode": "100644",
+      "sha256": "99297040937d9f2881f9ca7068ee1721becb3234f8621fb69ed0e19628c0df34"
+    },
+    {
+      "path": "src/babyai/eca01_seed_namespace.py",
+      "git_blob": "f0e8809e4c67a8940e23d83eb47f3342d7925e68",
+      "mode": "100644",
+      "sha256": "9ef2fc28a3ebb496038c3ff4203dbb5ab32dca27094a506c9c6e872cc8a9ee4d"
+    },
+    {
+      "path": "src/babyai/environment.py",
+      "git_blob": "1e02b879c14fcd75fc9347d09155211d7646cf24",
+      "mode": "100644",
+      "sha256": "1c91678810a80c2cc50d0d59d4b0540ccc0da1e92b0da8b20e604ff3c05b5cf3"
+    },
+    {
+      "path": "src/babyai/experience.py",
+      "git_blob": "df3556ce61a3715c4bf8af1f50af8aa154927982",
+      "mode": "100644",
+      "sha256": "c511c5da8b1175d117390be8820db74cce47b06425959a19984eff7c3f5f49c8"
+    },
+    {
+      "path": "src/babyai/experiment.py",
+      "git_blob": "febc2688f0d653b32027dd697131fb6ac86bf0bd",
+      "mode": "100644",
+      "sha256": "4cff3d8b26a4032d1bcc30235833eebb82f78d61c426e72e21c9714f18525d32"
+    },
+    {
+      "path": "tests/test_baseline.py",
+      "git_blob": "6b43d1c8267a8fdc9219a82513a5ab8d061e6387",
+      "mode": "100644",
+      "sha256": "cdcb20a5146a5f2aea88e1b098bba8abff35784b3d571f6aaf50fa96c83e7806"
+    },
+    {
+      "path": "tests/test_eca01.py",
+      "git_blob": "40962ae0c968455bde5143f53b30d548a7b84322",
+      "mode": "100644",
+      "sha256": "42c0aaff898e75a5ae2836644ff87cbf77597e96ebefbdb5d035131e887def1a"
+    },
+    {
+      "path": "tests/test_eca01_analysis.py",
+      "git_blob": "712345271eece63e7e85f6db8a3a10ff4c46b99a",
+      "mode": "100644",
+      "sha256": "8feca0095086ee60e9cfffef5e4d7b80103951a7031764cd09ad4557d5c0664f"
+    },
+    {
+      "path": "tests/test_eca01_custody.py",
+      "git_blob": "fb647dc5db34c6f4215df743fc3b835853815846",
+      "mode": "100644",
+      "sha256": "46f248208a4390683bcc90e2f758409eec61e151e5989dfb27d3ccfa6b602c17"
+    },
+    {
+      "path": "tests/test_eca01_custody_preflight.py",
+      "git_blob": "e1b8672ebe907c32707b621fdee365693fbc97d0",
+      "mode": "100644",
+      "sha256": "37d4594986c2b7e67c437d45e16a4b37a87c22747c5c6d0f48c9f9c0f7969889"
+    },
+    {
+      "path": "tests/test_eca01_registry.py",
+      "git_blob": "f5d7f7e0fa026bdd1d75b15bbc62fdc7f1f5202a",
+      "mode": "100644",
+      "sha256": "9f3b6cd230614f888de401615ab5afec4e3082a973b824d0976387abe8c2ea65"
+    },
+    {
+      "path": "tests/test_eca01_resources.py",
+      "git_blob": "9be2fcb02998fe841f1b02d92dd700364ab18a3c",
+      "mode": "100644",
+      "sha256": "1cf3e7b7023a636ce9cede9560cfbc2baf20033b98151bc3df6308c9136170b7"
+    },
+    {
+      "path": "tests/test_eca01_seed_namespace.py",
+      "git_blob": "18e0235137cb9961e37fbc42a650dc15fa89156c",
+      "mode": "100644",
+      "sha256": "6632598ac771fa3372a23c69ec2b7f120886312a6df790084e786d2852ff05b1"
+    }
+  ],
+  "design": {
+    "study_id": "ECA01-pilot-v2-candidate",
+    "runs": 160,
+    "steps_per_run": 2000,
+    "planned_interactions": 320000,
+    "development_qualification_runs": 16,
+    "development_qualification_interactions": 32000,
+    "seed_freeze_decision": "ECA-01-PRQ05-2026-12-24",
+    "resource_caps": {
+      "max_machine_seconds": null,
+      "max_retained_bytes": null,
+      "max_peak_bytes": null
+    }
+  },
+  "gates": [
+    {
+      "id": "PRQ-01",
+      "status": "PASS-TECHNICAL",
+      "scope": "Bound source, regression and ECA-00 baseline",
+      "remaining_condition": "Rebind exact final release candidate, CI and offline regression; no source drift"
+    },
+    {
+      "id": "PRQ-02",
+      "status": "PASS-TECHNICAL",
+      "scope": "Learner/policy parity and independent common evaluator",
+      "remaining_condition": "Reconfirm observation boundary, priors, arms, evaluator and unchanged source/config"
+    },
+    {
+      "id": "PRQ-03",
+      "status": "PASS-TECHNICAL",
+      "scope": "Full horizon, replay and endpoints on historical engineering baseline",
+      "remaining_condition": "Repeat full horizon with actual v2 custody on target under RQ03; previous tests not target qualification"
+    },
+    {
+      "id": "PRQ-04",
+      "status": "PASS-TECHNICAL",
+      "scope": "Complete assignment accounting (T13)",
+      "remaining_condition": "Demonstrate exact frozen v2 roster, all states and no replacement in release candidate"
+    },
+    {
+      "id": "PRQ-05",
+      "status": "FROZEN",
+      "scope": "Explicit owner seed-freeze decision ECA-01-PRQ05-2026-12-24",
+      "remaining_condition": "Revalidate roster and exclusion digests; new historical seed knowledge or design change triggers new explicit review"
+    },
+    {
+      "id": "PRQ-06",
+      "status": "PASS-TECHNICAL",
+      "scope": "Local fail-closed persistence under tested faults",
+      "remaining_condition": "Revalidate on target in OC04-OC11; independent custody is not inferred"
+    },
+    {
+      "id": "PRQ-07",
+      "status": "HOLD",
+      "scope": "Operative independent custody",
+      "remaining_condition": "All OC01-OC12 pass and independent/owner review"
+    },
+    {
+      "id": "PRQ-08",
+      "status": "HOLD",
+      "scope": "Target resources and operational instrumentation",
+      "remaining_condition": "All RQ01-RQ07 pass, OC12 corroborated and caps frozen"
+    },
+    {
+      "id": "PRQ-09",
+      "status": "HOLD",
+      "scope": "Prospective analysis and scientific decision freeze",
+      "remaining_condition": "All SQ01-SQ05 pass before any pilot data"
+    },
+    {
+      "id": "PRQ-10",
+      "status": "HOLD",
+      "scope": "Final readiness review, release and activation",
+      "remaining_condition": "All preceding gates applicable to exact release candidate, REL01-REL07 complete; explicit separate owner decision"
+    }
+  ],
+  "obligations": [
+    {
+      "id": "OC01",
+      "gate": "PRQ-07",
+      "status": "OPEN",
+      "requirement": "Distinct designated roles, access/privilege and threat model",
+      "accountable_role": "owner + independent reviewer",
+      "depends_on": [],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "OC02",
+      "gate": "PRQ-07",
+      "status": "OPEN",
+      "requirement": "Pinned independent handoff and two-role target preflight",
+      "accountable_role": "custodian + operator",
+      "depends_on": [
+        "OC01"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "OC03",
+      "gate": "PRQ-07",
+      "status": "OPEN",
+      "requirement": "Actual privilege separation incl. trusted code, archive, rollback/admin access",
+      "accountable_role": "independent reviewer",
+      "depends_on": [
+        "OC02"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "OC04",
+      "gate": "PRQ-07",
+      "status": "OPEN",
+      "requirement": "Fresh sacrificial genesis, per-event ACK before learning, both chain audits",
+      "accountable_role": "operator + custodian",
+      "depends_on": [
+        "OC03"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "OC05",
+      "gate": "PRQ-07",
+      "status": "OPEN",
+      "requirement": "Stale/foreign witness and all rollback/reuse/duplicate challenges",
+      "accountable_role": "operator + custodian",
+      "depends_on": [
+        "OC04"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "OC06",
+      "gate": "PRQ-07",
+      "status": "OPEN",
+      "requirement": "Four interruption windows, pending uncertainty retained",
+      "accountable_role": "operator + custodian",
+      "depends_on": [
+        "OC04"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "OC07",
+      "gate": "PRQ-07",
+      "status": "OPEN",
+      "requirement": "Unavailable witness/archive/ACK stops; no silent resume",
+      "accountable_role": "operator + custodian",
+      "depends_on": [
+        "OC04"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "OC08",
+      "gate": "PRQ-07",
+      "status": "OPEN",
+      "requirement": "Custodian restart and independently retained latest head continuity",
+      "accountable_role": "custodian + independent reviewer",
+      "depends_on": [
+        "OC04"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "OC09",
+      "gate": "PRQ-07",
+      "status": "OPEN",
+      "requirement": "Complete independent export, quarantine restore and read-only replay",
+      "accountable_role": "custodian + operator",
+      "depends_on": [
+        "OC04",
+        "OC08"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "OC10",
+      "gate": "PRQ-07",
+      "status": "OPEN",
+      "requirement": "Sacrificial interrupted-write/power-loss tests on actual storage",
+      "accountable_role": "operator + custodian",
+      "depends_on": [
+        "OC04"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "OC11",
+      "gate": "PRQ-07",
+      "status": "OPEN",
+      "requirement": "Independent reconciliation, retention, access and disposal procedure",
+      "accountable_role": "independent reviewer",
+      "depends_on": [
+        "OC05",
+        "OC06",
+        "OC07",
+        "OC08",
+        "OC09",
+        "OC10"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "OC12",
+      "gate": "PRQ-07",
+      "status": "OPEN",
+      "requirement": "Corroborate full-horizon target overhead, archive transfer and approved limits",
+      "accountable_role": "custodian + independent reviewer",
+      "depends_on": [
+        "RQ07"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "REL01",
+      "gate": "PRQ-10",
+      "status": "OPEN",
+      "requirement": "Separately reviewed and technically qualified release-candidate pilot orchestrator; no guard bypass; development-only qualification",
+      "accountable_role": "developer + independent reviewer",
+      "depends_on": [
+        "SQ02",
+        "SQ03"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "REL02",
+      "gate": "PRQ-10",
+      "status": "OPEN",
+      "requirement": "Bind final runtime, exact frozen roster, manifests and candidate plan; no pilot execution",
+      "accountable_role": "operator + custodian + independent reviewer",
+      "depends_on": [
+        "REL01",
+        "RQ01",
+        "OC03"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "REL03",
+      "gate": "PRQ-10",
+      "status": "OPEN",
+      "requirement": "Independent evidence dossier and signoffs; final regression and applicable gate revalidation",
+      "accountable_role": "custodian + independent reviewer",
+      "depends_on": [
+        "SQ05",
+        "OC12",
+        "RQ07",
+        "REL02"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "REL04",
+      "gate": "PRQ-10",
+      "status": "OPEN",
+      "requirement": "Release candidate rehearsal with development data; no-pilot-start refusal tests; live prestart checks",
+      "accountable_role": "operator + custodian + independent reviewer",
+      "depends_on": [
+        "REL03"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "REL05",
+      "gate": "PRQ-10",
+      "status": "OPEN",
+      "requirement": "Independent final readiness recommendation (eligible for owner decision only)",
+      "accountable_role": "independent reviewer",
+      "depends_on": [
+        "REL04"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "REL06",
+      "gate": "PRQ-10",
+      "status": "OPEN",
+      "requirement": "Separate explicit owner authorization bound to exact reviewed dossier; not granted",
+      "accountable_role": "owner",
+      "depends_on": [
+        "REL05"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "REL07",
+      "gate": "PRQ-10",
+      "status": "OPEN",
+      "requirement": "Verify current exact identities, fresh authorities, reserves, no prior pilot activity; controlled first-start activation only under approved qualified runner",
+      "accountable_role": "operator + custodian",
+      "depends_on": [
+        "REL06"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "RQ01",
+      "gate": "PRQ-08",
+      "status": "OPEN",
+      "requirement": "Target/environment identity, serial resource boundary and capacity",
+      "accountable_role": "operator + independent reviewer",
+      "depends_on": [],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "RQ02",
+      "gate": "PRQ-08",
+      "status": "OPEN",
+      "requirement": "OC01-11 qualified; full mini-register and archive transfer/ACK measurement",
+      "accountable_role": "operator + custodian",
+      "depends_on": [
+        "RQ01",
+        "OC01",
+        "OC02",
+        "OC03",
+        "OC04",
+        "OC05",
+        "OC06",
+        "OC07",
+        "OC08",
+        "OC09",
+        "OC10",
+        "OC11"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "RQ03",
+      "gate": "PRQ-08",
+      "status": "OPEN",
+      "requirement": "Two full-horizon development-only probes: 16 runs/32000 steps, all retained",
+      "accountable_role": "operator",
+      "depends_on": [
+        "RQ02",
+        "REL02"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "RQ04",
+      "gate": "PRQ-08",
+      "status": "OPEN",
+      "requirement": "Aggregate peak logical bytes across all stores, capacity and transient monitoring",
+      "accountable_role": "operator + custodian",
+      "depends_on": [
+        "RQ03"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "RQ05",
+      "gate": "PRQ-08",
+      "status": "OPEN",
+      "requirement": "Archive manifest/head, transfer and restore; full shared/failure costs",
+      "accountable_role": "custodian + operator",
+      "depends_on": [
+        "RQ03"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "RQ06",
+      "gate": "PRQ-08",
+      "status": "OPEN",
+      "requirement": "Sacrificial low-space, timeout, unavailability, partial archive and measurement loss",
+      "accountable_role": "operator + independent reviewer",
+      "depends_on": [
+        "RQ02",
+        "REL02"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "RQ07",
+      "gate": "PRQ-08",
+      "status": "OPEN",
+      "requirement": "Independent resource review and owner positive integer caps; approved resource aspects of candidate contract/schedule",
+      "accountable_role": "owner + independent reviewer",
+      "depends_on": [
+        "RQ04",
+        "RQ05",
+        "RQ06",
+        "SQ03",
+        "REL02"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "SQ01",
+      "gate": "PRQ-09",
+      "status": "OPEN",
+      "requirement": "Independent scientific interpretation role, conflicts and no pilot outcome access",
+      "accountable_role": "owner + independent reviewer",
+      "depends_on": [],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "SQ02",
+      "gate": "PRQ-09",
+      "status": "OPEN",
+      "requirement": "Prospective R1-R4, practical margins, repeatability, missingness and noninferential interpretation review",
+      "accountable_role": "owner + independent scientific reviewer",
+      "depends_on": [
+        "SQ01"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "SQ03",
+      "gate": "PRQ-09",
+      "status": "OPEN",
+      "requirement": "Exact schedule, cost ratio guards and cost contract boundaries approved prospectively",
+      "accountable_role": "owner + independent scientific reviewer",
+      "depends_on": [
+        "SQ01",
+        "RQ01"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "SQ04",
+      "gate": "PRQ-09",
+      "status": "OPEN",
+      "requirement": "Generate exact candidate analysis contract bound to final plan/source, caps, rules and order",
+      "accountable_role": "operator + independent scientific reviewer",
+      "depends_on": [
+        "RQ07",
+        "REL02"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    },
+    {
+      "id": "SQ05",
+      "gate": "PRQ-09",
+      "status": "OPEN",
+      "requirement": "Independent review + explicit owner final scientific protocol freeze; independent contract hash retention",
+      "accountable_role": "owner + independent scientific reviewer + custodian",
+      "depends_on": [
+        "SQ02",
+        "SQ03",
+        "SQ04",
+        "OC12"
+      ],
+      "evidence_reference": null,
+      "review_reference": null
+    }
+  ],
+  "roles": {
+    "owner": "htb",
+    "operator": null,
+    "custodian": null,
+    "independent_operational_reviewer": null,
+    "independent_scientific_reviewer": null
+  },
+  "target_host": null,
+  "candidate_operational_plan_sha256": null,
+  "final_analysis_contract_sha256": null,
+  "pilot_orchestrator_qualified": false
+}

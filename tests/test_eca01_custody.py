@@ -1,3 +1,4 @@
+from contextlib import closing
 import os
 import socket
 import sys
@@ -385,7 +386,7 @@ class CustodyTests(unittest.TestCase):
         import sqlite3
         with self.journal(True) as j:
             j.append({"x":1})
-        with sqlite3.connect(self.archive/"witness.sqlite") as db:
+        with closing(sqlite3.connect(self.archive/"witness.sqlite")) as db, db:
             db.execute("DELETE FROM anchors WHERE count=1")
         with self.assertRaises(IntegrityError):
             self.journal()

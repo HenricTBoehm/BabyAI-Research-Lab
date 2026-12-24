@@ -52,7 +52,7 @@ class ExperienceStore:
                 rows = self.db.execute("SELECT id, body FROM configuration").fetchall()
                 if rows != [(1, encoded)]:
                     raise ValueError("Run configuration mismatch; use a new database")
-        except Exception:
+        except BaseException:
             self.db.close()
             raise
 

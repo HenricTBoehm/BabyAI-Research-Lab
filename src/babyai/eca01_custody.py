@@ -4,7 +4,7 @@ The custodian owns the store and Unix socket. The operator pins the store ID
 and server UID via a separately authenticated handoff. No reset or import API.
 """
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 import fcntl
 import json
 import os
@@ -67,11 +67,11 @@ class WitnessStore:
             self.store_id = rows[0][0]
             require(re.fullmatch(r"[0-9a-f]{32}", self.store_id) is not None, "Invalid witness ID")
 
+    @contextmanager
     def _connect(self):
-        # SQLite connection as context manager does not close; closing does.
-        conn = sqlite3.connect(self.path.resolve().as_uri()+"?mode=rw", uri=True)
-        conn.execute("PRAGMA synchronous=FULL")
-        return closing(conn)
+        with closing(sqlite3.connect(self.path.resolve().as_uri()+"?mode=rw", uri=True)) as conn:
+            conn.execute("PRAGMA synchronous=FULL")
+            yield conn
 
     def _latest(self, conn, stream):
         row = conn.execute("SELECT config,count,head,anchor FROM streams WHERE stream=?", (stream,)).fetchone()

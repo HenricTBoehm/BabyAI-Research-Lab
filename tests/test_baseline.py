@@ -1,3 +1,4 @@
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -72,7 +73,7 @@ class ExperimentTests(unittest.TestCase):
         fresh = run(second, seed=4, policy="least-visited", steps=300)
         self.assertEqual(resumed, fresh)
         def rows(path):
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db:
                 return db.execute("SELECT * FROM experience ORDER BY step").fetchall()
         self.assertEqual(rows(self.path), rows(second))
 
@@ -88,14 +89,14 @@ class ExperimentTests(unittest.TestCase):
 
     def test_inconsistent_history_rejected(self):
         run(self.path, seed=4, policy="random", steps=5)
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("UPDATE experience SET probability=0.9 WHERE step=1")
         with self.assertRaisesRegex(ValueError, "Replay mismatch"):
             run(self.path, seed=4, policy="random", steps=6)
 
     def test_missing_history_rejected(self):
         run(self.path, seed=4, policy="random", steps=5)
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("DELETE FROM experience WHERE step=2")
         with self.assertRaisesRegex(ValueError, "sequence"):
             run(self.path, seed=4, policy="random", steps=6)
@@ -111,7 +112,7 @@ class ExperimentTests(unittest.TestCase):
             with self.assertRaises(sqlite3.OperationalError):
                 run(self.path, seed=4, policy="random", steps=5)
             self.assertEqual(append.call_count, 1)
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM experience").fetchone()[0], 2)
         result = run(self.path, seed=4, policy="random", steps=5)
         self.assertEqual(result["steps"], 5)

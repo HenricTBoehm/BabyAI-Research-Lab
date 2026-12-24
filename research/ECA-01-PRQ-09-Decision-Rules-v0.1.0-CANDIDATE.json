@@ -1,0 +1,29 @@
+{
+  "schema": "eca01-prq09-candidate-v1",
+  "status": "review-candidate-not-approved",
+  "primary_fixture": "E1",
+  "endpoint": 2000,
+  "replicates": 20,
+  "primary_controls": [
+    "B",
+    "C"
+  ],
+  "benefit_margin_nats": "0.005",
+  "min_strictly_positive_pairs": 11,
+  "coverage_max_mean_loss": "0.05",
+  "coverage_guard_fixtures": [
+    "E0",
+    "E1"
+  ],
+  "E0_max_mean_excess_deterioration_nats": "0.005",
+  "max_mean_machine_cost_ratio": "1.25",
+  "max_mean_retained_cost_ratio": "1.25",
+  "cost_guard_fixtures": [
+    "E0",
+    "E1"
+  ],
+  "missing_rule": "all-160-completed-and-evidence-consistent; no imputation",
+  "uncertainty": "paired descriptive sample SD, range, median, leave-one-out mean range; no inference",
+  "order": "replicate blocks; alternate fixtures; rotate arms by replicate and fixture offset",
+  "decision": "conditional recommendation to design confirmatory study only; actual HOLD pending independent review"
+}

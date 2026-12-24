@@ -1,0 +1,71 @@
+{
+  "schema": "eca01-prq05-seed-freeze-v2",
+  "decision_id": "ECA-01-PRQ05-2026-12-24",
+  "date": "2026-12-24",
+  "owner": "htb",
+  "owner_statement": "Ich bestätige, dass keine weiteren undokumentierten ECA-01-Seeds bekannt sind, genehmige das Versuchsdesign mit 160 Läufen und gebe PRQ-05 – Seed Freeze v2 verbindlich frei. Keine Pilotfreigabe. htb",
+  "record_type": "transcription-of-explicit-owner-approval-not-digital-signature",
+  "disposition": "FROZEN",
+  "scope": "seed design and 160 assignment roster only",
+  "pilot_authorized": false,
+  "baseline_commit": "e93d9851edda924fbd354b4a060b033a02abfa7b",
+  "baseline_tree": "b93272e19d8d614fa9e6513e5b14dfa94aa9628e",
+  "main_ci": {
+    "run_id": 51540197366,
+    "conclusion": "success"
+  },
+  "design": {
+    "study_id": "ECA01-pilot-v2-candidate",
+    "replicates_per_fixture_arm": 20,
+    "fixtures": 2,
+    "arms": 4,
+    "runs": 160,
+    "steps_per_run": 2000,
+    "planned_interactions": 320000,
+    "started_pilot_runs": 0,
+    "domain_tags": {
+      "development-v2": 1,
+      "pilot-v2": 2
+    },
+    "pilot_domain_seeds": 80,
+    "development_domain_seeds": 80,
+    "historical_reserved": 103,
+    "additional_known": [],
+    "pilot_development_overlap": 0,
+    "pilot_historical_overlap": 0,
+    "development_historical_overlap": 0
+  },
+  "artifacts": [
+    {
+      "path": "research/ECA-01-PRQ-F02-Pilot-Roster-v2-CANDIDATE.csv",
+      "git_blob": "338b64a4a797b99675729e492fd4638a1949c546",
+      "raw_sha256": "5d0b902a0dcfe4438dba103f3fc8b3ed8cedb3f91900eaa1266da257974b3af0"
+    },
+    {
+      "path": "research/ECA-01-PRQ-F02-Development-Roster-v2.csv",
+      "git_blob": "d10a434c84d5ebe3d45c89db0f55a15feedd9742",
+      "raw_sha256": "50f7c9f5388213f2fddd99e6bcd21bbdc40851b33babac2cde35351c9bcc56a1"
+    },
+    {
+      "path": "research/ECA-01-PRQ-F02-Historical-Seed-Inventory.json",
+      "git_blob": "d38f16b1e3a9fec327de7e2d026963c36fe3f187",
+      "raw_sha256": "767c975a6a2bff43143f873a711cf61b87e7c99109a013bbd49fb285473105fa"
+    },
+    {
+      "path": "src/babyai/eca01_seed_namespace.py",
+      "git_blob": "f0e8809e4c67a8940e23d83eb47f3342d7925e68",
+      "raw_sha256": "9ef2fc28a3ebb496038c3ff4203dbb5ab32dca27094a506c9c6e872cc8a9ee4d"
+    }
+  ],
+  "canonical_digests": {
+    "pilot_roster": "6955802ef645261c239131316ce39b8ed6acacedc95737207edb12943455e682",
+    "development_roster": "762fb7b063c2d5d85932ccaf13eea03791a7bca1672f194e9bd3628fff16b9be",
+    "historical_inventory": "fb434a668ec9341f1f4e76ce5bbbdb778b0da29878c30c937dd6431bdf63b4bf",
+    "exclusion_set": "2ca424ad4baee8c18dc305a3e9d2d25624c58351ee958a57763bc64feaf4f63c"
+  },
+  "conditions": [
+    "Historical completeness confirmed to owner's current knowledge, not independently exhaustive.",
+    "Any later discovery of additional seeds requires review of collisions and a new explicit dated decision; no silent reseeding.",
+    "PRQ-07, PRQ-08, PRQ-09 final protocol freeze and PRQ-10 remain separate; existing pilot gate unchanged."
+  ]
+}

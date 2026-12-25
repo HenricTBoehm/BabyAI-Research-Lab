@@ -1,0 +1,155 @@
+SBC-04 – Statische Lesefassung: Quelltext unter Lesefassungshinweis unverändert. Kein Ausführungspfad.
+
+"""Temporary logind block inhibitor over the local system bus (no helper task)."""
+
+from contextlib import contextmanager
+import ctypes as c
+import os
+import select
+import socket
+import stat
+
+from bindings import PROFILE, require
+
+
+LOGIN = (b"org.freedesktop.login1", b"/org/freedesktop/login1",
+         b"org.freedesktop.login1.Manager")
+TIMEOUT_US = PROFILE["dbus_call_timeout_us"]
+PTR = c.c_void_p
+STR = c.c_char_p
+
+
+class Logind:
+    def __init__(self):
+        self.api = c.CDLL("libsystemd.so.0")
+        # The variadic calls have their fixed parameters declared explicitly.
+        signatures = {
+            "new": (c.c_int, c.POINTER(PTR)),
+            "set_address": (c.c_int, PTR, STR),
+            "set_bus_client": (c.c_int, PTR, c.c_int),
+            "negotiate_fds": (c.c_int, PTR, c.c_int),
+            "start": (c.c_int, PTR),
+            "get_fd": (c.c_int, PTR),
+            "set_method_call_timeout": (c.c_int, PTR, c.c_uint64),
+            "message_new_method_call": (c.c_int, PTR, c.POINTER(PTR), STR, STR, STR, STR),
+            "message_set_auto_start": (c.c_int, PTR, c.c_int),
+            "message_set_allow_interactive_authorization": (c.c_int, PTR, c.c_int),
+            "message_append": (c.c_int, PTR, STR),
+            "call": (c.c_int, PTR, PTR, c.c_uint64, PTR, c.POINTER(PTR)),
+            "message_read": (c.c_int, PTR, STR),
+            "message_get_sender": (STR, PTR),
+            "message_enter_container": (c.c_int, PTR, c.c_char, STR),
+            "message_exit_container": (c.c_int, PTR),
+            "message_unref": (PTR, PTR),
+            "close_unref": (PTR, PTR),
+        }
+        for name, (returns, *args) in signatures.items():
+            method = getattr(self.api, "sd_bus_" + name)
+            method.restype, method.argtypes = returns, args
+        self.bus = PTR()
+
+    def __enter__(self):
+        self.checked(self.api.sd_bus_new(c.byref(self.bus)))
+        try:
+            self.checked(self.api.sd_bus_set_address(self.bus, b"unix:path=/run/dbus/system_bus_socket"))
+            self.checked(self.api.sd_bus_set_bus_client(self.bus, 1))
+            self.checked(self.api.sd_bus_negotiate_fds(self.bus, 1))
+            self.checked(self.api.sd_bus_set_method_call_timeout(self.bus, TIMEOUT_US))
+            self.checked(self.api.sd_bus_start(self.bus))
+            connection = socket.socket(fileno=self.checked(self.api.sd_bus_get_fd(self.bus)))
+            try:
+                for which in (socket.SO_SNDBUF, socket.SO_RCVBUF):
+                    cap = PROFILE["dbus_socket_buffer_bytes_per_direction"]
+                    connection.setsockopt(socket.SOL_SOCKET, which, cap // 2)
+                    require(connection.getsockopt(socket.SOL_SOCKET, which) <= cap,
+                            "system bus socket buffer outside profile")
+            finally:
+                connection.detach()  # libsystemd owns the descriptor
+        except BaseException:
+            self.api.sd_bus_close_unref(self.bus)
+            raise
+        return self
+
+    def __exit__(self, *_):
+        self.api.sd_bus_close_unref(self.bus)
+
+    @staticmethod
+    def checked(status):
+        if status < 0:
+            raise OSError(-status, os.strerror(-status))
+        return status
+
+    @contextmanager
+    def call(self, interface, method, signature=b"", *args):
+        request, reply = PTR(), PTR()
+        try:
+            self.checked(self.api.sd_bus_message_new_method_call(
+                self.bus, c.byref(request), *LOGIN[:2], interface, method))
+            self.checked(self.api.sd_bus_message_set_auto_start(request, 0))
+            self.checked(self.api.sd_bus_message_set_allow_interactive_authorization(request, 0))
+            if signature:
+                self.checked(self.api.sd_bus_message_append(request, signature, *args))
+            self.checked(self.api.sd_bus_call(self.bus, request, TIMEOUT_US, None, c.byref(reply)))
+            yield reply
+        finally:
+            if reply:
+                self.api.sd_bus_message_unref(reply)
+            if request:
+                self.api.sd_bus_message_unref(request)
+
+    def read(self, message, signature, *values):
+        require(self.checked(self.api.sd_bus_message_read(
+            message, signature, *(c.byref(value) for value in values))) > 0,
+            "unexpected logind reply")
+
+    def preparing(self):
+        with self.call(b"org.freedesktop.DBus.Properties", b"Get", b"ss",
+                       STR(LOGIN[2]), STR(b"PreparingForSleep")) as message:
+            require(self.checked(self.api.sd_bus_message_enter_container(message, b"v", b"b")) > 0,
+                    "missing PreparingForSleep")
+            value = c.c_int()
+            self.read(message, b"b", value)
+            return self.api.sd_bus_message_get_sender(message), bool(value.value)
+
+    def listed(self, *, sender, who):
+        with self.call(LOGIN[2], b"ListInhibitors") as message:
+            if self.api.sd_bus_message_get_sender(message) != sender:
+                return False
+            require(self.checked(self.api.sd_bus_message_enter_container(
+                message, b"a", b"(ssssuu)")) > 0, "missing inhibitor list")
+            matches = 0
+            for _ in range(256):
+                if not self.checked(self.api.sd_bus_message_enter_container(message, b"r", b"ssssuu")):
+                    return matches == 1
+                what, label, why, mode = STR(), STR(), STR(), STR()
+                uid, pid = c.c_uint32(), c.c_uint32()
+                self.read(message, b"ssssuu", what, label, why, mode, uid, pid)
+                if (what.value, label.value, mode.value, uid.value, pid.value) == (
+                        b"sleep", who, b"block", os.getuid(), os.getpid()):
+                    matches += 1
+                self.checked(self.api.sd_bus_message_exit_container(message))
+            return False
+
+    @contextmanager
+    def inhibit(self, who):
+        who = who.encode("ascii")
+        with self.call(LOGIN[2], b"Inhibit", b"ssss", STR(b"sleep"), STR(who),
+                       STR(b"single supervised MDP01 synthetic verification"), STR(b"block")) as message:
+            handle = c.c_int()
+            self.read(message, b"h", handle)
+            sender = self.api.sd_bus_message_get_sender(message)
+            require(sender and sender.startswith(b":"), "missing unique logind identity")
+            fd = os.dup(handle.value)
+        try:
+            require(stat.S_ISFIFO(os.fstat(fd).st_mode), "unexpected inhibitor file descriptor")
+            poll = select.poll()
+            poll.register(fd, select.POLLERR | select.POLLHUP)
+
+            def effective():
+                return (not poll.poll(0) and self.preparing() == (sender, False)
+                        and self.listed(sender=sender, who=who))
+
+            require(effective(), "logind inhibitor not observed")
+            yield effective
+        finally:
+            os.close(fd)

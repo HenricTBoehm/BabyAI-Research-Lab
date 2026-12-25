@@ -1,0 +1,139 @@
+SBC-04 – Statische Lesefassung: Quelltext unter Lesefassungshinweis unverändert. Kein Ausführungspfad.
+
+"""R02 private log, admission and immutable source contracts (CPython 3.12)."""
+
+import os
+from pathlib import Path
+import stat
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import bindings as b
+
+
+class Bindings(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.umask(0o077)
+        cls.root = Path(tempfile.mkdtemp(prefix="test-r02-bindings-", dir=b.log_path()))
+        print(f"Private R02 bindings fixtures: {cls.root}", flush=True)
+
+    def setUp(self):
+        self.case = self.root / self._testMethodName
+        self.case.mkdir(mode=0o700)
+
+    def approval(self):
+        expected = {"run_id": "test-contract", "source": b.ORIGINAL[3], "session": "synthetic-only"}
+        raw = b.canonical(expected)
+        path = self.case / "owner-test-contract.json"
+        with path.open("xb") as stream:
+            stream.write(raw)
+        path.chmod(0o400)
+        return expected, b.sha(raw)
+
+    def test_T08_invalid_log_parent(self):
+        open_to_group = self.case / "group"
+        open_to_group.mkdir()
+        open_to_group.chmod(0o750)
+        not_dir = self.case / "regular"
+        not_dir.touch()
+        for path in (open_to_group, not_dir, self.case / "missing"):
+            with self.subTest(path=path), self.assertRaises((b.Hold, OSError)), b.private_root(path):
+                self.fail("unsafe root accepted")
+        with b.private_root(self.case) as (fd, facts):
+            self.assertEqual(os.fstat(fd).st_uid, os.getuid())
+            self.assertEqual(stat.S_IMODE(os.fstat(fd).st_mode), 0o700)
+            self.assertEqual(facts["path"], str(self.case))
+
+    def test_T09_redirect_and_collision(self):
+        alias = self.case / "alias"
+        alias.symlink_to(self.case, target_is_directory=True)
+        for path in (alias, alias / "elsewhere"):
+            with self.assertRaises(OSError), b.private_root(path):
+                self.fail("symlink accepted")
+        with b.private_root(self.case) as (fd, _):
+            b.log_write(fd, "f04.jsonl", b"earlier evidence")
+            with self.assertRaises(FileExistsError):
+                b.log_write(fd, "f04.jsonl", b"replacement")
+            self.assertEqual(b.read_private(fd, "f04.jsonl", b.STDOUT_MAX), b"earlier evidence")
+            (self.case / "f04.stderr").symlink_to(self.case / "f04.jsonl")
+            with self.assertRaises(FileExistsError):
+                b.log_write(fd, "f04.stderr", b"replacement")
+
+    def test_T10_approval_missing(self):
+        with b.private_root(self.case) as (fd, _), self.assertRaises(FileNotFoundError):
+            b.read_approval(fd, "test-absent", "a" * 64, {}, development=True)
+        self.assertEqual(list(self.case.iterdir()), [])
+
+    def test_T11_source_session_and_digest_mismatch(self):
+        expected, digest = self.approval()
+        with b.private_root(self.case) as (fd, _):
+            self.assertEqual(b.read_approval(fd, "test-contract", digest, expected, development=True),
+                             expected)
+            for binding in (expected | {"source": b.PUBLISHED[3]}, expected | {"session": "wrong"}):
+                with self.assertRaisesRegex(b.Hold, "malformed approval"):
+                    b.read_approval(fd, "test-contract", digest, binding, development=True)
+            with self.assertRaisesRegex(b.Hold, "digest mismatch"):
+                b.read_approval(fd, "test-contract", "0" * 64, expected, development=True)
+            with self.assertRaisesRegex(b.Hold, "namespace"):
+                b.read_approval(fd, "test-contract", digest, expected)
+
+    def test_T12_exclusive_consume(self):
+        expected, digest = self.approval()
+        with b.private_root(self.case) as (parent, _):
+            b.read_approval(parent, "test-contract", digest, expected, development=True)
+            with b.consume(parent, "test-contract", expected, development=True) as fd:
+                # Independent open-file description in a competing process; the child
+                # must neither enter the context nor create a second receipt.
+                pid = os.fork()
+                if pid == 0:
+                    try:
+                        with b.private_root(self.case) as (other, _):
+                            with b.consume(other, "test-contract", {}, development=True):
+                                os._exit(10)
+                    except BlockingIOError:
+                        os._exit(0)
+                    except BaseException:
+                        os._exit(11)
+                self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 0)
+                self.assertEqual(b.read_private(fd, "consumed.json", b.APPROVAL_MAX), b.canonical(expected))
+
+    def test_T13_reuse_refused(self):
+        with b.private_root(self.case) as (parent, _):
+            with b.consume(parent, "test-reuse", {"first": True}, development=True):
+                pass
+        with b.private_root(self.case) as (parent, _), self.assertRaises(FileExistsError):
+            with b.consume(parent, "test-reuse", {"second": True}, development=True):
+                self.fail("second invocation admitted")
+        with b.private_root(self.case) as (parent, _), self.assertRaises(FileExistsError):
+            with b.consume(parent, "test-replacement", {}, development=True):
+                self.fail("replacement approval admitted")
+        self.assertFalse((self.case / "f05-test-replacement").exists())
+        self.assertEqual((self.case / "f05-test-reuse/consumed.json").read_bytes(),
+                         b.canonical({"first": True}))
+
+    def test_T14_interrupted_consumption_remains_spent(self):
+        with b.private_root(self.case) as (parent, _):
+            with patch.object(b, "log_write", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                with b.consume(parent, "test-interrupt", {}, development=True):
+                    self.fail("partial consumption admitted")
+            self.assertTrue((self.case / "f05-test-interrupt").is_dir())
+            self.assertEqual(list((self.case / "f05-test-interrupt").iterdir()), [])
+            with self.assertRaises(FileExistsError), b.consume(parent, "test-interrupt", {}, development=True):
+                self.fail("interrupted approval admitted again")
+
+    def test_T20_original_and_publication_are_distinct(self):
+        original = Path(os.environ["R02_ORIGINAL"])
+        b.verify_baselines(inventories=True)
+        b.verify_sources(b.REPO, original=False)
+        b.verify_sources(original, original=True)
+        self.assertEqual(b.sha(b.file_bytes(b.REPO / b.ENTRY)), b.sha(b.file_bytes(original / b.ENTRY)))
+        self.assertNotEqual(b.sha(b.file_bytes(b.REPO / b.F04 / "SHA256SUMS")),
+                            b.sha(b.file_bytes(original / b.F04 / "SHA256SUMS")))
+        f03 = b.F04.parent / "exp01_mdp01_f03/storage.py"
+        self.assertNotEqual(b.file_bytes(b.REPO / f03), b.file_bytes(original / f03))
+        # Exercise the historical manifest gate independently of the earlier HEAD gate.
+        with patch.object(b, "git", return_value=(b.BASELINES[1][0] + "\n").encode()):
+            with self.assertRaisesRegex(b.Hold, "F02 original manifest mismatch"):
+                b.verify_sources(b.REPO, original=True)

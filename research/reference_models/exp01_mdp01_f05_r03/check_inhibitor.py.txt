@@ -1,0 +1,93 @@
+SBC-04 – Statische Lesefassung: Quelltext unter Lesefassungshinweis unverändert. Kein Ausführungspfad.
+
+"""Exercise the pinned R02 logind FD with one harmless, bounded child."""
+
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import resource
+import signal
+import sys
+import time
+from unittest.mock import patch
+
+
+R02 = Path(__file__).resolve().parents[1] / "exp01_mdp01_f05_r02"
+sys.path.insert(0, str(R02))
+
+from bindings import Hold, require
+from inhibitor import Logind
+from supervision import Capture, Lease, RuntimeCheck, Stop, boot, capture
+
+
+def main():
+    if sys.argv[1:] or os.getuid() == 0 or os.getuid() != os.geteuid():
+        raise SystemExit("Run without arguments as the local, unprivileged operator.")
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    for kind, requested in ((resource.RLIMIT_AS, 256 * 1024**2), (resource.RLIMIT_CPU, 5)):
+        cap = min([requested, *(limit for limit in resource.getrlimit(kind)
+                                if limit != resource.RLIM_INFINITY)])
+        resource.setrlimit(kind, (cap, cap))
+
+    argv = [sys.executable, "-I", "-S", "-B", "-c",
+            "import time; print('ready', flush=True); time.sleep(3)"]
+    env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+    label = f"mdp01-f05-r03-check-{os.getpid()}"
+    result = Capture()
+    released = None
+    with Logind() as logind, Stop() as stop, ExitStack() as held:
+        sender, preparing = logind.preparing()
+        require(not preparing and not logind.listed(sender=sender, who=label.encode()),
+                "unexpected sleep state or existing probe entry")
+        effective = held.enter_context(logind.inhibit(label))
+        require(effective(), "real lock not held")
+        acquired = boot()
+
+        def lock():
+            nonlocal released
+            require(effective(), "real lock lost before planned release")
+            if result.data["stdout"] == b"ready\n":
+                held.close()
+                released = boot()
+                return False
+            return True
+
+        lease = Lease(boot(), work=1.5, cleanup=0.8, escalation_reserve=0.25)
+        capture(argv, cwd="/", env=env, lease=lease, runtime=RuntimeCheck(lock),
+                stop=stop, result=result)
+        facts = result.record(lease)
+        require(released is not None and
+                acquired < released <= facts["trigger"] <= facts["signal"] <= facts["waited"]
+                <= facts["closed"] < facts["cutoff"] and
+                facts["reason"] == "suspend protection lost" and facts["cleanup_confirmed"] and
+                facts["exitcode"] == -signal.SIGTERM,
+                f"release did not cause confirmed HOLD: {facts}")
+
+        def entry_present():
+            require(logind.preparing() == (sender, False), "logind identity or sleep state changed")
+            return logind.listed(sender=sender, who=label.encode())
+
+        until = boot() + 0.8
+        while entry_present():
+            require(boot() < until, "entry persisted after closing inhibitor FD")
+            time.sleep(0.02)
+        with patch("supervision.subprocess.Popen") as spawn:
+            try:
+                capture(argv, cwd="/", env=env, lease=Lease(boot()),
+                        runtime=RuntimeCheck(entry_present), stop=stop, result=Capture())
+            except Hold as exc:
+                require(str(exc) == "missing or lost sleep inhibitor", str(exc))
+            else:
+                raise Hold("missing inhibitor accepted")
+            spawn.assert_not_called()
+
+    print(json.dumps({"uid": os.getuid(), "pid": os.getpid(), "label": label,
+                      "logind_sender": sender.decode(), "mode": "sleep:block",
+                      "held_ms": round((released - acquired) * 1000, 1),
+                      "capture": facts, "entry_after_close": False,
+                      "spawn_attempts_with_missing_lock": 0}, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

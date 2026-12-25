@@ -1,0 +1,309 @@
+SBC-04 – Statische Lesefassung: Lesefassung; privater Logpfad entfernt. Kein Ausführungspfad.
+
+"""Read-only pins, private log storage and durable, exclusive admission."""
+
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import stat
+import subprocess
+
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+RESEARCH = Path("research")
+F04 = RESEARCH / "reference_models/exp01_mdp01_f04"
+ENTRY = F04 / "run_debian.py"
+F05_REPORT = RESEARCH / (
+    "ECA-01-EXP-01-MDP01-F05-Final-Readiness-Review-and-Proportionate-Release-Profile-v0.1.0.md")
+BASELINES = (
+    ("f8d73886990f3ce3647ce07046fd5f5897f92c71", "906b7d1364c4eed9a5bce6b21845c286f358d134", 54),
+    ("a392ae13df3472d629600e30764a3b7a30107193", "e714e613d84c3e300d627ab89ac7853d454641ee", 40),
+    ("8da85aec24f23af465e12bf9c15a178a7f558289", "1f54fda57abf62f0b801fa7d4100093f043ddffd", 92),
+)
+ORIGINAL = (
+    "154fa47d3273ea00dba4dbdd008c8aec58e570f4de0543343c205321140f6b41",
+    "323b6177e726ce5d5ee77eabed575e8c4fd29923b9d72b06bb7dc8c8d4b865bf",
+    "ac3efd44090b428673dfef04765c08d40e28b39b89be5113a42fe8aa5bc69ff5",
+    "053edefe375cab3d55807bf75ee1d191357d4c030852f441021cf8aa11e01243",
+)
+PUBLISHED = (
+    ORIGINAL[0],
+    "7b6a304491f41955f49c68621ee8a35b225c5afa0aae91df00dc043e109f63c9",
+    "be33d91e7f2e1862bab057dad9783f3b99d30d2a54631c8dd56dcf28d382ce8b",
+    "717fff7eacaee2e4339af7198146a0760933e9367843a1880b0f33433e042659",
+)
+ENTRY_SHA = "eb337eede7e55c6208106ce5cac6f989148d082e8192a986e07a9da9254f7aac"
+EIGHT_SHA = "9f390c77d23a33980b2e07a403eaf541161fb755483ba9d43f1d369a894c59ff"
+REPORT_SHA = "7e82073e810e3c35c2f290a90f6ce44d5cf789f4d20ca6cb09cf34f4261c82ae"
+LOG_SUFFIX = Path("[privater Logpfad entfernt]")
+DIR = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_RDONLY
+READ = os.O_NOFOLLOW | os.O_CLOEXEC | os.O_RDONLY | os.O_NONBLOCK
+APPROVAL_MAX = 8192
+STDOUT_MAX, STDERR_MAX = 12 * 1024, 4 * 1024
+SLOTS = {"consumed.json": APPROVAL_MAX, "f04.jsonl": STDOUT_MAX, "f04.stderr": STDERR_MAX,
+         "f04.exit": 16, "r02-result.json": 4096}
+PROFILE = {
+    "version": "R02-synthetic-v1", "steps": 8, "learner_starts": 16, "seed": None,
+    "invocations": 1, "retry": 0, "preflight_seconds": 30, "work_seconds": 120,
+    "cleanup_seconds": 60, "total_seconds": 180, "f04_sampled_tasks": 8,
+    "r02_tasks": 1, "separate_stop_tasks": 1, "host_process_va_bytes": 256 * 1024**2,
+    "host_process_cpu_seconds": 120, "learner_va_bytes": 128 * 1024**2,
+    "f04_peak_bytes": 50_959_391, "f04_peak_files": 308,
+    "f04_retained_bytes": 496_640, "f04_retained_files": 50,
+    "approval_file_bytes": APPROVAL_MAX, "log_slots": SLOTS, "pipe_bytes_each": 4096,
+    "escalation_reserve_seconds": 5, "stop_socket_buffer_bytes": 8192,
+    "dbus_socket_buffer_bytes_per_direction": 32 * 1024, "dbus_call_timeout_us": 150_000,
+}
+
+
+class Hold(RuntimeError):
+    """A refused, stopped or unqualified run."""
+
+
+def require(condition, reason):
+    if not condition:
+        raise Hold(reason)
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def canonical(value):
+    return (json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+            + "\n").encode("ascii")
+
+
+def log_path():
+    return Path(pwd.getpwuid(os.getuid()).pw_dir) / LOG_SUFFIX
+
+
+def mount_id(fd):
+    for line in Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines():
+        if line.startswith("mnt_id:"):
+            return int(line.split()[1])
+    raise Hold("descriptor mount ID missing")
+
+
+def owned_directory(fd, *, private):
+    status = os.fstat(fd)
+    mode = stat.S_IMODE(status.st_mode)
+    uid = os.getuid()
+    require(status.st_uid == uid and mode == 0o700 if private else
+            status.st_uid in (0, uid) and not mode & 0o022, "unsafe directory owner or mode")
+
+
+def local_disk(fd, mount, *, read_only=False):
+    entries = Path("/proc/self/mountinfo").read_text().splitlines()
+    matches = [line.split() for line in entries if line.split()[0] == str(mount)]
+    require(len(matches) == 1, "unknown mount")
+    fields = matches[0]
+    fs, source, options = fields[fields.index("-") + 1:]
+    require(fs == "ext4" and source.startswith("/dev/"), "local ext4 required")
+    require(read_only or ("rw" in options.split(",") and "rw" in fields[5].split(",")),
+            "writable mount required")
+    device = Path("/sys/dev/block", fields[2]).resolve(strict=True)
+    disk = device.parent if (device / "partition").is_file() else device
+    require("/devices/virtual/" not in str(disk)
+            and (disk / "removable").read_text().strip() == "0"
+            and (read_only or (disk / "ro").read_text().strip() == "0"),
+            "local non-removable block device required")
+    return {"mount": mount, "device": fields[2], "inode": os.fstat(fd).st_ino}
+
+
+@contextmanager
+def private_root(path, *, prepare=False, read_only=False):
+    """Walk canonical components with openat; never traverse symlinks or mount redirects."""
+    path = Path(path)
+    require(path.anchor == "/" and ".." not in path.parts and path != Path("/"),
+            "absolute canonical path required")
+    fd = os.open("/", DIR)
+    try:
+        mount = mount_id(fd)
+        for index, name in enumerate(path.parts[1:], 2):
+            last = index == len(path.parts)
+            made = False
+            if prepare and last:
+                # Check the parent disk before mutating anything.
+                local_disk(fd, mount)
+                try:
+                    os.mkdir(name, 0o700, dir_fd=fd)
+                    made = True
+                except FileExistsError:
+                    pass
+            child = os.open(name, DIR, dir_fd=fd)
+            try:
+                require(mount_id(child) == mount, "mount redirect")
+                owned_directory(child, private=last)
+                if made:
+                    os.fsync(child)
+                    os.fsync(fd)
+            finally:
+                os.close(fd)
+                fd = child
+        binding = local_disk(fd, mount, read_only=read_only) | {"path": str(path)}
+        require(path.resolve(strict=True) == path
+                and os.path.samestat(path.stat(follow_symlinks=False), os.fstat(fd)),
+                "private path and descriptor diverged")
+        if not read_only:
+            require(os.access(path, os.W_OK | os.X_OK), "private root is not writable/searchable")
+            status = os.fstatvfs(fd)
+            require(status.f_bavail * status.f_frsize >= 64 * 1024**2 and status.f_favail >= 1024,
+                    "private root lacks start capacity")
+        yield fd, binding
+    finally:
+        os.close(fd)
+
+
+def identifier(run_id, *, development=False):
+    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", run_id) is not None
+            and run_id.startswith("test-") == development, "invalid approval namespace")
+    return run_id
+
+
+def git(root, *args):
+    return subprocess.check_output(
+        ["/usr/bin/git", "--no-optional-locks", "-C", str(root), *args],
+        stdin=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
+                                      "GIT_CONFIG_GLOBAL": "/dev/null"}, timeout=3)
+
+
+def entries(raw, count=None):
+    result = {}
+    for line in raw.decode("ascii").splitlines():
+        digest, name = line.split("  ", 1)
+        path = Path(name)
+        require(re.fullmatch(r"[0-9a-f]{64}", digest) and not path.is_absolute()
+                and ".." not in path.parts and str(path) == name and path not in result,
+                "invalid source manifest entry")
+        result[path] = digest
+    require(count is None or len(result) == count, "unexpected manifest size")
+    return result
+
+
+def file_bytes(path, limit=2 * 1024**2):
+    path = Path(path)
+    require(path.resolve(strict=True) == path, "redirected source path")
+    with os.fdopen(os.open(path, READ), "rb") as stream:
+        require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "non-regular source")
+        raw = stream.read(limit + 1)
+    require(len(raw) <= limit, "source size bound")
+    return raw
+
+
+def verify_baselines(repository=REPO, *, inventories=False):
+    require(git(repository, "rev-parse", "HEAD").decode().strip() == BASELINES[2][0],
+            "R02 checkout is not based on exact SBC-03 HEAD")
+    for index, (commit, tree, count) in enumerate(BASELINES, 1):
+        require(git(repository, "rev-parse", f"{commit}^{{tree}}").decode().strip() == tree,
+                "baseline tree mismatch")
+        if index > 1:
+            require(git(repository, "rev-parse", f"{commit}^1").decode().strip()
+                    == BASELINES[index - 2][0], "baseline history mismatch")
+        if inventories:
+            name = RESEARCH / f"ECA-01-EXP-01-SBC-0{index}-Source-Inventory-v0.1.0.sha256"
+            for path, digest in entries(git(repository, "show", f"{commit}:{name}"), count).items():
+                require(sha(git(repository, "show", f"{commit}:{path}")) == digest,
+                        f"SBC-0{index} inventory mismatch: {path}")
+
+
+def verify_sources(root, *, original):
+    pins = ORIGINAL if original else PUBLISHED
+    require(root.resolve(strict=True) == root, "noncanonical source root")
+    if original:
+        require(git(root, "rev-parse", "HEAD").decode().strip() == BASELINES[1][0],
+                "original candidate checkout must remain on SBC-02")
+    checked = {}
+    for index, (pin, count) in enumerate(zip(pins, (35, 55, 64, 34)), 1):
+        manifest = RESEARCH / f"reference_models/exp01_mdp01_f0{index}/SHA256SUMS"
+        raw = file_bytes(root / manifest)
+        require(sha(raw) == pin, f"F0{index} {'original' if original else 'SBC-03'} manifest mismatch")
+        for path, digest in entries(raw, count).items():
+            if path not in checked:
+                checked[path] = sha(file_bytes(root / path))
+            require(checked[path] == digest, f"source mismatch: {path}")
+    environment = RESEARCH / "reference_models/exp01_mdp01_f01/environment.py"
+    require(checked[ENTRY] == ENTRY_SHA and checked[environment] == EIGHT_SHA,
+            "F04 entry or fixed eight-step source mismatch")
+    if original:
+        require(sha(file_bytes(root / F05_REPORT)) == REPORT_SHA, "original F05 audit source mismatch")
+        # -B prevents new cache writes, but does not suppress loading preexisting bytecode.
+        modules = {path.parent for path in checked if path.suffix == ".py"}
+        package_dirs = modules | {parent for folder in modules for parent in folder.parents}
+        for folder in package_dirs:
+            require(not any((root / folder / name).exists() or (root / folder / name).is_symlink()
+                            for name in ("__init__.py", "__init__.pyc", "__pycache__")),
+                    f"unbound module initializer or bytecode in {folder}")
+
+
+def read_private(directory, name, cap, *, mode=0o600):
+    with os.fdopen(os.open(name, READ, dir_fd=directory), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid()
+                and stat.S_IMODE(info.st_mode) == mode
+                and mount_id(stream.fileno()) == mount_id(directory), "unsafe private file")
+        raw = stream.read(cap + 1)
+    require(len(raw) <= cap, "private file too large")
+    return raw
+
+
+def read_approval(directory, run_id, digest, expected, *, development=False):
+    identifier(run_id, development=development)
+    require(re.fullmatch(r"[0-9a-f]{64}", digest) is not None, "Owner digest required")
+    raw = read_private(directory, f"owner-{run_id}.json", APPROVAL_MAX, mode=0o400)
+    require(sha(raw) == digest, "Owner approval digest mismatch")
+    value = json.loads(raw)
+    require(canonical(expected) == raw and value == expected, "foreign or malformed approval binding")
+    return value
+
+
+def log_write(directory, name, raw):
+    require(name in SLOTS and len(raw) <= SLOTS[name], "unregistered log slot or size")
+    fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                 0o600, dir_fd=directory)
+    with os.fdopen(fd, "wb", buffering=0) as stream:
+        view = memoryview(raw)
+        while view:
+            count = stream.write(view)
+            require(count is not None and count > 0, "log write failed")
+            view = view[count:]
+        os.fsync(stream.fileno())
+    os.fsync(directory)
+
+
+@contextmanager
+def consume(directory, run_id, receipt, *, development=False):
+    """A directory, including an empty one after interruption, permanently denies retry."""
+    identifier(run_id, development=development)
+    fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        # A previous invocation also blocks a replacement ID. Scan a fresh open
+        # description so a reused parent FD cannot carry an old directory offset.
+        scan = os.open(".", DIR, dir_fd=directory)
+        try:
+            with os.scandir(scan) as records:
+                for index, record in enumerate(records):
+                    require(index < 256, "consumption inventory exceeds preflight bound")
+                    if record.name.startswith("f05-"):
+                        raise FileExistsError("previous F05 consumption marker exists")
+        finally:
+            os.close(scan)
+        name = f"f05-{run_id}"
+        os.mkdir(name, 0o700, dir_fd=directory)
+        os.fsync(directory)
+        fd = os.open(name, DIR, dir_fd=directory)
+        try:
+            owned_directory(fd, private=True)
+            require(mount_id(fd) == mount_id(directory), "redirected consumption directory")
+            log_write(fd, "consumed.json", canonical(receipt))
+            yield fd
+        finally:
+            os.close(fd)
+    finally:
+        fcntl.flock(directory, fcntl.LOCK_UN)

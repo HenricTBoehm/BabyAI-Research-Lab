@@ -1,0 +1,213 @@
+SBC-04 – Statische Lesefassung: Quelltext unter Lesefassungshinweis unverändert. Kein Ausführungspfad.
+
+"""R02 console, clocks and stop on harmless subprocesses (Debian system Python)."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import bindings as b
+import launcher
+from supervision import Capture, Lease, RuntimeCheck, Stop, boot, capture
+
+
+ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+
+
+def harmless(code, *args):
+    return [sys.executable, "-I", "-S", "-B", "-c", code, *map(str, args)]
+
+
+def record_fixture(result, lease, directory):
+    with b.private_root(directory) as (fd, _):
+        b.log_write(fd, "f04.jsonl", result.data["stdout"])
+        b.log_write(fd, "f04.stderr", result.data["stderr"])
+        b.log_write(fd, "r02-result.json", b.canonical(result.record(lease)))
+
+
+def external_fixture(directory):
+    """A separate supervisor for T17. Its only child writes a readiness flag and sleeps."""
+    with b.private_root(directory) as (fd, _), Stop() as stop:
+        code = ("from pathlib import Path; import sys, time; "
+                "Path(sys.argv[1]).touch(exist_ok=False); time.sleep(20)")
+        result, lease = Capture(), Lease(boot(), work=3, cleanup=0.6, escalation_reserve=0.2)
+        receipt = {"approval": {"run_id": "test-external", "binding": {
+            "host": {"uid": os.getuid(), "boot": launcher.boot_id()}}}, "stop_socket": stop.name}
+        with b.consume(fd, "test-external", receipt, development=True):
+            capture(harmless(code, directory / "ready"), cwd=directory, env=ENV, lease=lease,
+                    runtime=RuntimeCheck(lambda: True), stop=stop, result=result)
+            record_fixture(result, lease, directory / "f05-test-external")
+
+
+class Supervision(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.umask(0o077)
+        cls.root = Path(tempfile.mkdtemp(prefix="test-r02-supervision-", dir=b.log_path()))
+        print(f"Private R02 supervision fixtures: {cls.root}", flush=True)
+
+    def setUp(self):
+        self.case = self.root / self._testMethodName
+        self.case.mkdir(mode=0o700)
+
+    def collect(self, code, *, work=1.5, lock=lambda: True, directory=None):
+        directory = directory or self.case
+        result, lease = Capture(), Lease(boot(), work=work, cleanup=0.7, escalation_reserve=0.25)
+        with Stop() as stop:
+            capture(harmless(code), cwd=directory, env=ENV, lease=lease, runtime=RuntimeCheck(lock),
+                    stop=stop, result=result)
+        record_fixture(result, lease, directory)
+        facts = result.record(lease)
+        self.assertTrue(facts["cleanup_confirmed"], facts)
+        self.assertTrue(facts["reaped"] and facts["empty"])
+        self.assertEqual(facts["eof"], ["stderr", "stdout"])
+        return result
+
+    def test_T01_regular_stdout(self):
+        result = self.collect("print('synthetic')")
+        self.assertIsNone(result.reason)
+        self.assertEqual(result.data, {"stdout": b"synthetic\n", "stderr": b""})
+
+    def test_T02_exact_stdout(self):
+        result = self.collect(f"import os; os.write(1, b'o' * {b.STDOUT_MAX})")
+        self.assertIsNone(result.reason)
+        self.assertEqual(result.data["stdout"], b"o" * b.STDOUT_MAX)
+
+    def test_T03_stdout_plus_one(self):
+        result = self.collect(f"import os, time; os.write(1, b'o' * {b.STDOUT_MAX} + b'X'); time.sleep(2)")
+        self.assertEqual(result.reason, "stdout overflow")
+        self.assertEqual(result.overflow, {"stdout"})
+        self.assertEqual(result.data["stdout"], b"o" * b.STDOUT_MAX)
+        self.assertEqual((self.case / "f04.jsonl").read_bytes(), result.data["stdout"])
+
+    def test_T04_exact_stderr(self):
+        result = self.collect(f"import os; os.write(2, b'e' * {b.STDERR_MAX})")
+        self.assertIsNone(result.reason)
+        self.assertEqual(result.data["stderr"], b"e" * b.STDERR_MAX)
+
+    def test_T05_stderr_plus_one(self):
+        result = self.collect(f"import os, time; os.write(2, b'e' * {b.STDERR_MAX} + b'X'); time.sleep(2)")
+        self.assertEqual(result.reason, "stderr overflow")
+        self.assertEqual(result.data["stderr"], b"e" * b.STDERR_MAX)
+        self.assertEqual((self.case / "f04.stderr").read_bytes(), result.data["stderr"])
+
+    def test_T06_concurrent_pipe_writers(self):
+        code = ("import os, threading\n"
+                f"thread = threading.Thread(target=os.write, args=(1, b'o' * {b.STDOUT_MAX}))\n"
+                "thread.start()\n"
+                f"os.write(2, b'e' * {b.STDERR_MAX})\n"
+                "thread.join()\n")
+        result = self.collect(code)
+        self.assertIsNone(result.reason)
+        self.assertEqual(result.data, {"stdout": b"o" * b.STDOUT_MAX, "stderr": b"e" * b.STDERR_MAX})
+
+    def test_T07_stuck_and_faulting_children(self):
+        stuck, failed = self.case / "stuck", self.case / "failed"
+        stuck.mkdir()
+        failed.mkdir()
+        result = self.collect("import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                              "print('prefix', flush=True); time.sleep(20)", work=0.25, directory=stuck)
+        self.assertEqual(result.reason, "work deadline")
+        self.assertEqual(result.exitcode, -9)
+        self.assertEqual(result.data["stdout"], b"prefix\n")
+        result = self.collect("raise SystemExit(7)", directory=failed)
+        self.assertEqual(result.reason, "nonzero child exit")
+        self.assertEqual(result.exitcode, 7)
+
+    def test_T15_missing_and_lost_suspend_protection(self):
+        with Stop() as stop, patch("supervision.subprocess.Popen") as spawn:
+            with self.assertRaisesRegex(b.Hold, "missing or lost sleep inhibitor"):
+                capture(harmless("pass"), cwd=self.case, env=ENV, lease=Lease(boot()),
+                        runtime=RuntimeCheck(lambda: False), stop=stop, result=Capture())
+            spawn.assert_not_called()
+        checks = iter((True, False))
+        result = self.collect("import time; time.sleep(20)", lock=lambda: next(checks, False))
+        self.assertEqual(result.reason, "suspend protection lost")
+        self.assertIsNotNone(result.signalled)
+
+    def test_T16_suspend_and_absolute_expiry_fixtures(self):
+        clocks = [10.0, 10.0]
+        runtime = RuntimeCheck(lambda: True, clock=lambda: clocks[0], monotonic=lambda: clocks[1])
+        lease = Lease(clocks[0])
+        runtime.check(force=True)
+        clocks[:] = 190.1, 11.0
+        with self.assertRaisesRegex(b.Hold, "suspend"):
+            runtime.check(force=True)
+        self.assertGreater(clocks[0], lease.start + lease.work)
+        self.assertGreater(clocks[0], lease.end(lease.start + lease.work))
+        with Stop() as stop, patch("supervision.subprocess.Popen") as spawn:
+            with self.assertRaisesRegex(b.Hold, "deadline before spawn"):
+                capture(harmless("pass"), cwd=self.case, env=ENV, lease=Lease(boot() - 181),
+                        runtime=RuntimeCheck(lambda: True), stop=stop, result=Capture())
+            spawn.assert_not_called()
+
+    def test_T17_external_stop_requests_fall_on_own_domain(self):
+        runner = subprocess.Popen([sys.executable, "-B", __file__, "--stop-fixture", str(self.case)],
+                                  stdin=subprocess.DEVNULL, env=ENV)
+        try:
+            end = boot() + 2
+            while not (self.case / "ready").exists() and runner.poll() is None and boot() < end:
+                time.sleep(0.01)
+            self.assertTrue((self.case / "ready").exists(), "own test child was not started")
+            with (patch.object(b.os, "fstatvfs", side_effect=OSError("capacity unavailable")),
+                  b.private_root(self.case, read_only=True) as (fd, _)):
+                launcher.stop_approved(fd, "test-external", development=True)
+            self.assertEqual(runner.wait(timeout=2), 0)
+        finally:
+            if runner.poll() is None:
+                runner.terminate()
+                runner.wait(timeout=2)
+        facts = json.loads((self.case / "f05-test-external/r02-result.json").read_bytes())
+        self.assertEqual(facts["reason"], "external stop")
+        self.assertTrue(facts["cleanup_confirmed"] and facts["reaped"] and facts["empty"])
+        self.assertEqual(facts["eof"], ["stderr", "stdout"])
+        self.assertLessEqual(facts["trigger"], facts["requested"])
+        self.assertLessEqual(facts["requested"], facts["signal"])
+        self.assertLessEqual(facts["signal"], facts["waited"])
+        self.assertLessEqual(facts["waited"], facts["closed"])
+        self.assertAlmostEqual(facts["cutoff"], facts["trigger"] + 0.6, places=5)
+
+    def test_T18_adopted_descendant_and_unconfirmed_cleanup(self):
+        code = ("import os, time\n"
+                "read, write = os.pipe()\n"
+                "if os.fork() == 0:\n"
+                "    os.setsid()\n"
+                "    os.write(write, b'x')\n"
+                "    time.sleep(20)\n"
+                "else:\n"
+                "    os.read(read, 1)\n"
+                "    os._exit(0)\n")
+        result = self.collect(code)
+        self.assertEqual(result.reason, "remaining descendants")
+        lease = Lease(boot())
+        result.eof.remove("stderr")
+        self.assertFalse(result.record(lease)["cleanup_confirmed"])
+        result.eof.add("stderr")
+        result.closed = lease.total
+        self.assertFalse(result.record(lease)["cleanup_confirmed"])
+
+    def test_T19_operational_entry_cannot_run_without_owner(self):
+        args = ["run", "--original", "/not-available", "--session", "test-r02"]
+        with (patch("supervision.subprocess.Popen") as spawn, patch("launcher.Logind") as bus,
+              patch("launcher.resource.setrlimit")):
+            with self.assertRaises(SystemExit) as exc:
+                launcher.main(args)
+            self.assertEqual(exc.exception.code, 2)
+            self.assertEqual(launcher.main(args + ["--approval-id", "test-contract",
+                                                   "--approval-sha256", "0" * 64]), 2)
+            bus.assert_not_called()
+            spawn.assert_not_called()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--stop-fixture"]:
+        os.umask(0o077)
+        external_fixture(Path(sys.argv[2]))
+    else:
+        unittest.main()

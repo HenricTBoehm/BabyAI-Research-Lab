@@ -1,0 +1,301 @@
+SBC-04 – Statische Lesefassung: Lesefassung; konkrete Sitzplatzbindung entfernt. Kein Ausführungspfad.
+
+"""R02 entry point. The only possible workload is the pinned original F04 CLI."""
+
+import argparse
+from contextlib import redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import signal
+import sqlite3
+import subprocess
+import sys
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import bindings as b
+from inhibitor import Logind
+from supervision import Capture, Lease, RuntimeCheck, Stop, boot, capture, request_stop, signals_to
+
+
+PYTHON = "/usr/bin/python3.13"
+CLEAN = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+FLAG = "--verify-development-only"
+OWNER_CONFIRMATION = {
+    "local_supervision_and_stop": True,
+    "stable_power": True,
+    "idle_lid_and_manual_sleep_respect_block_inhibitor": True,
+    "no_privileged_or_direct_sleep_bypass": True,
+    "original_checkout_and_toolchain_held_unchanged": True,
+}
+
+
+def boot_id():
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
+def target_command(*args):
+    return subprocess.check_output(args, stdin=subprocess.DEVNULL, env=CLEAN, timeout=3).decode()
+
+
+def host_binding(session):
+    b.require(re.fullmatch(r"[A-Za-z0-9_-]{1,32}", session), "local login session required")
+    raw = target_command("/usr/bin/loginctl", "show-session", session,
+                         "-p", "Active", "-p", "Remote", "-p", "User", "-p", "Seat")
+    state = dict(line.split("=", 1) for line in raw.splitlines())
+    b.require(state == {"User": str(os.getuid()), "Seat": "[lokale Sitzplatzbindung entfernt]", "Active": "yes", "Remote": "no"},
+              "bound local operator session is not active")
+    return {"machine": b.sha(Path("/etc/machine-id").read_bytes()),
+            "boot": boot_id(), "uid": os.getuid(), "session": session}
+
+
+def require_offline():
+    # Read-only. The Owner prepares the offline host; the launcher never changes links.
+    for path in Path("/sys/class/net").iterdir():
+        if path.name != "lo":
+            b.require(not int((path / "flags").read_text(), 16) & 1, "host is not offline")
+
+
+def source_binding(original):
+    b.verify_baselines()
+    b.verify_sources(original, original=True)
+    manifest = b.file_bytes(b.HERE / "SHA256SUMS")
+    listed = b.entries(manifest, 7)
+    required = {path.relative_to(b.REPO) for path in b.HERE.glob("*.py")}
+    required.add((b.HERE / "README.md").relative_to(b.REPO))
+    b.require(listed.keys() == required, "incomplete R02 source manifest")
+    for path, digest in listed.items():
+        b.require(b.sha(b.file_bytes(b.REPO / path)) == digest, f"R02 source mismatch: {path}")
+    return {"sbc03": b.BASELINES[2][0], "sbc03_tree": b.BASELINES[2][1],
+            "candidate_checkout": str(original), "candidate_base": b.BASELINES[1][0],
+            "f04_manifest": b.ORIGINAL[3], "f04_entry": b.ENTRY_SHA, "fixed_eight": b.EIGHT_SHA,
+            "r02_manifest": b.sha(manifest)}
+
+
+def target_check(original):
+    b.require(Path(sys.executable).resolve() == Path(PYTHON).resolve()
+              and sys.version_info[:3] == (3, 13, 5)
+              and sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode,
+              "requires Debian CPython 3.13.5 -I -S -B")
+    b.require(os.getuid() != 0 and os.getuid() == os.geteuid()
+              and os.uname().release == "6.12.122+deb13-amd64"
+              and "ID=debian" in Path("/etc/os-release").read_text().splitlines()
+              and 'VERSION_ID="13"' in Path("/etc/os-release").read_text().splitlines()
+              and sqlite3.sqlite_version == "3.46.1", "target platform differs from R01")
+    b.require(target_command("/usr/bin/bwrap", "--version").strip() == "bubblewrap 0.12.0"
+              and target_command("/usr/bin/unshare", "--version").strip() == "unshare from util-linux 2.41.5",
+              "target tools differ from R01")
+    fd = os.pidfd_open(os.getpid())
+    try:
+        signal.pidfd_send_signal(fd, 0)
+    finally:
+        os.close(fd)
+    b.require(int(Path("/proc/sys/user/max_user_namespaces").read_text()) > 0,
+              "user namespaces disabled")
+    b.require(os.sysconf("SC_PAGE_SIZE") == b.PROFILE["pipe_bytes_each"], "unexpected kernel page size")
+    # Only import after checking all historical pins. No existing module's CLI is called.
+    sys.path.insert(0, str(original))
+    from research.reference_models.exp01_mdp01_f02 import linux
+    from research.reference_models.exp01_mdp01_f03 import storage
+    from research.reference_models.exp01_mdp01_f04 import budget
+    for kind, limit in ((resource.RLIMIT_AS, budget.HOST_AS), (resource.RLIMIT_CPU, budget.HOST_CPU),
+                        (resource.RLIMIT_FSIZE, linux.STAGING_BYTES)):
+        b.require(all(value == resource.RLIM_INFINITY or value >= limit
+                      for value in resource.getrlimit(kind)), "inherited resource limit below F04 profile")
+    _, files = linux.pinned()
+    r = linux.sources.load(linux.MODELS / "exp01_g01_f01_r01/isolate.py", files)
+    g = linux.sources.load(linux.MODELS / "exp01_g02_f01/isolate_learner.py", files)
+    r.requirements()
+    pairs = g.runtime_sources(r, r.pinned_prefix())
+    b.require(len(pairs) == 178 and r.inventory_digest(r.source_inventory(pairs)) == linux.RUNTIME_SHA,
+              "original learner runtime inventory mismatch")
+    location = storage.Location()
+    with location.checked() as (fd, _):
+        status = os.fstatvfs(fd)
+        b.require(status.f_bavail * status.f_frsize >= storage.REQUIRED_BYTES
+                  and status.f_favail >= storage.REQUIRED_INODES
+                  and os.access(location.parent, os.W_OK | os.X_OK), "evidence parent unavailable")
+        return b.local_disk(fd, b.mount_id(fd)) | {"path": str(location.parent)}
+
+
+def inspect(original, session, log):
+    source = source_binding(original)
+    evidence = target_check(original)
+    evidence_path, log_path = Path(evidence["path"]), Path(log["path"])
+    b.require(not log_path.is_relative_to(evidence_path) and not evidence_path.is_relative_to(log_path),
+              "evidence and logs must be separate")
+    return {"source": source, "host": host_binding(session), "evidence": evidence, "log": log,
+            "argv": [PYTHON, "-I", "-S", "-B", str(original / b.ENTRY), FLAG],
+            "scenario": "FIXED-SYNTHETIC-EIGHT", "profile": b.PROFILE}
+
+
+def audit_original(original, log):
+    """Run exactly the read-only heredoc from the pinned original F05 §7, in-process."""
+    report = b.file_bytes(original / b.F05_REPORT)
+    b.require(b.sha(report) == b.REPORT_SHA and not sys.flags.optimize, "unbound or disabled audit")
+    section = report.split(b"\n## 7.", 1)[1].split(b"\n## 8.", 1)[0]
+    script = section.split(b"<<'PY'\n", 1)[1].split(b"\nPY\n", 1)[0]
+    previous_args, previous_cwd = sys.argv, Path.cwd()
+    sys.argv = ["-", str(log), b.ORIGINAL[3]]
+    os.chdir(original)
+    try:
+        with redirect_stdout(io.StringIO()) as output:
+            exec(compile(script, str(original / b.F05_REPORT), "exec"), {"__name__": "__main__"})
+        b.require(output.getvalue() == "PASS: fixed synthetic F04 completion; no W0 or exploration authorization\n",
+                  "historical audit did not confirm")
+    finally:
+        os.chdir(previous_cwd)
+        sys.argv = previous_args
+
+
+def operate(args, directory, log, stop):
+    preflight_t0 = boot()
+    b.identifier(args.approval_id)
+    # Reject absence before loading private candidate code or contacting logind.
+    approval_file = b.read_private(directory, f"owner-{args.approval_id}.json", b.APPROVAL_MAX,
+                                   mode=0o400)
+    b.require(b.sha(approval_file) == args.approval_sha256, "Owner approval digest mismatch")
+    binding = inspect(args.original, args.session, log)
+    expected = {"run_id": args.approval_id, "binding": binding,
+                "owner_confirmation": OWNER_CONFIRMATION}
+    b.read_approval(directory, args.approval_id, args.approval_sha256, expected)
+    require_offline()
+    with Logind() as logind, logind.inhibit(stop.name) as effective:
+        runtime = RuntimeCheck(effective)
+        runtime.check(force=True)
+        with b.private_root(b.log_path()) as (_, current_log), \
+                b.private_root(binding["evidence"]["path"]) as (_, current_evidence):
+            b.require(current_log == log and current_evidence == binding["evidence"],
+                      "bound evidence/log roots changed before consumption")
+        b.require(stop.receive() is None and boot() < preflight_t0 + b.PROFILE["preflight_seconds"],
+                  "preflight stopped or late")
+        lease = Lease(boot())
+        receipt = {"approval_sha256": args.approval_sha256, "approval": expected,
+                   "stop_socket": stop.name, "t0": lease.start}
+        with b.consume(directory, args.approval_id, receipt) as run_log:
+            finish(args, log, run_log, stop, runtime, lease, binding)
+
+
+def finish(args, log, run_log, stop, runtime, lease, binding):
+    result = Capture()
+    audited = False
+    audit_nonce = None
+    closure_error = None
+    try:
+        try:
+            capture(binding["argv"], cwd=args.original, env=CLEAN, lease=lease, runtime=runtime,
+                    stop=stop, result=result)
+        finally:
+            # Disk I/O occurs only after the running workload has been stopped/waited,
+            # or its bounded cleanup window is exhausted and the run is irrevocably HOLD.
+            b.log_write(run_log, "f04.jsonl", result.data["stdout"])
+            b.log_write(run_log, "f04.stderr", result.data["stderr"])
+            code = "unknown" if result.exitcode is None else str(result.exitcode)
+            b.log_write(run_log, "f04.exit", (code + "\n").encode("ascii"))
+        facts = result.record(lease)
+        b.require(facts["cleanup_confirmed"] and facts["reason"] is None
+                  and result.exitcode == 0 and not result.data["stderr"], "unaccepted F04 capture")
+        logged = Path(log["path"]) / f"f05-{args.approval_id}"
+        with b.private_root(logged, read_only=True) as (checked, _):
+            b.require(os.path.samestat(os.fstat(run_log), os.fstat(checked)), "run log root changed")
+            expected = {"f04.jsonl": result.data["stdout"], "f04.stderr": b"", "f04.exit": b"0\n"}
+            for name, raw in expected.items():
+                b.require(b.read_private(checked, name, b.SLOTS[name]) == raw,
+                          "console log readback mismatch")
+            check_finish(runtime, stop, lease)
+            audit_original(args.original, logged)
+            audit_nonce = json.loads(result.data["stdout"])["nonce"]
+            check_finish(runtime, stop, lease)
+        audited = True
+    except Exception as exc:
+        closure_error = f"{type(exc).__name__}: {exc}"[:240]
+        raise
+    finally:
+        report = result.record(lease) | {"status": "AUDITED" if audited else "HOLD",
+                                         "f04_nonce": audit_nonce, "closure_error": closure_error,
+                                         "console_sha256": {name: b.sha(data)
+                                                            for name, data in result.data.items()}}
+        b.log_write(run_log, "r02-result.json", b.canonical(report))
+    check_finish(runtime, stop, lease)
+
+
+def check_finish(runtime, stop, lease):
+    runtime.check(force=True)
+    b.require(stop.receive() is None and boot() < lease.total, "outer audit/closure stopped or late")
+
+
+def stop_approved(directory, run_id, *, development=False):
+    b.identifier(run_id, development=development)
+    fd = os.open(f"f05-{run_id}", b.DIR, dir_fd=directory)
+    try:
+        b.owned_directory(fd, private=True)
+        b.require(b.mount_id(fd) == b.mount_id(directory), "foreign run mount")
+        receipt = json.loads(b.read_private(fd, "consumed.json", b.APPROVAL_MAX))
+        value = receipt["approval"]
+        b.require(value["run_id"] == run_id and value["binding"]["host"]["boot"] == boot_id()
+                  and value["binding"]["host"]["uid"] == os.getuid(), "foreign stop binding")
+        name = receipt["stop_socket"]
+        b.require(re.fullmatch(r"mdp01-f05-r02-[a-f0-9]{32}", name), "invalid stop endpoint")
+        request_stop(name)
+    finally:
+        os.close(fd)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("prepare-log-root")
+    sources = commands.add_parser("verify-sources")
+    sources.add_argument("--original", required=True, type=Path)
+    peek = commands.add_parser("inspect")
+    run = commands.add_parser("run")
+    for cmd in (peek, run):
+        cmd.add_argument("--original", required=True, type=Path)
+        cmd.add_argument("--session", required=True)
+    run.add_argument("--approval-id", required=True)
+    run.add_argument("--approval-sha256", required=True)
+    commands.add_parser("stop").add_argument("--approval-id", required=True)
+    args = parser.parse_args(argv)
+    os.umask(0o077)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    for kind, requested in ((resource.RLIMIT_AS, b.PROFILE["host_process_va_bytes"]),
+                            (resource.RLIMIT_CPU, b.PROFILE["host_process_cpu_seconds"])):
+        soft, hard = resource.getrlimit(kind)
+        cap = min([requested, *(value for value in (soft, hard) if value != resource.RLIM_INFINITY)])
+        resource.setrlimit(kind, (cap, cap))
+    try:
+        if args.command == "verify-sources":
+            b.verify_baselines(inventories=True)
+            b.verify_sources(b.REPO, original=False)
+            b.verify_sources(args.original, original=True)
+            print("SBC-01/02/03 inventories and published/original F01–F04 manifests verified; distinct bindings.")
+        else:
+            with b.private_root(b.log_path(), prepare=args.command == "prepare-log-root",
+                                read_only=args.command == "stop") as (fd, log):
+                if args.command == "prepare-log-root":
+                    print(b.canonical(log).decode("ascii").strip())
+                elif args.command == "inspect":
+                    print(b.canonical(inspect(args.original, args.session, log)).decode("ascii").strip())
+                elif args.command == "stop":
+                    stop_approved(fd, args.approval_id)
+                else:
+                    b.require(re.fullmatch(r"[0-9a-f]{64}", args.approval_sha256),
+                              "separate Owner digest required")
+                    with Stop() as stop, signals_to(stop):
+                        operate(args, fd, log, stop)
+        return 0
+    except KeyboardInterrupt:
+        print("R02 HOLD: interrupted", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        print(f"R02 HOLD: {type(exc).__name__}: {exc}"[:320], file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

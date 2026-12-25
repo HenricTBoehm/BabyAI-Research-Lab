@@ -1,0 +1,323 @@
+SBC-04 – Statische Lesefassung: Quelltext unter Lesefassungshinweis unverändert. Kein Ausführungspfad.
+
+"""Single-threaded outer console capture and stop; no disk sink in the live loop."""
+
+from contextlib import contextmanager
+import ctypes
+from dataclasses import dataclass, field
+import os
+from pathlib import Path
+import secrets
+import selectors
+import signal
+import socket
+import struct
+import subprocess
+import time
+
+from bindings import Hold, PROFILE, STDERR_MAX, STDOUT_MAX, require
+
+
+LIBC = ctypes.CDLL(None, use_errno=True)
+LIBC.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong,
+                     ctypes.c_ulong, ctypes.c_ulong]
+BOOT = time.CLOCK_BOOTTIME
+POLL = 0.02
+CLOCK_SKEW = 0.05
+PIPE_BYTES = PROFILE["pipe_bytes_each"]
+
+
+def boot():
+    return time.clock_gettime(BOOT)
+
+
+@dataclass
+class Lease:
+    start: float
+    work: float = PROFILE["work_seconds"]
+    cleanup: float = PROFILE["cleanup_seconds"]
+    escalation_reserve: float = PROFILE["escalation_reserve_seconds"]
+
+    @property
+    def total(self):
+        return self.start + self.work + self.cleanup
+
+    def end(self, trigger):
+        return min(self.total, trigger + self.cleanup)
+
+
+class RuntimeCheck:
+    def __init__(self, check_lock, *, clock=boot, monotonic=time.monotonic):
+        self.lock, self.clock, self.monotonic = check_lock, clock, monotonic
+        self.offset = clock() - monotonic()
+        self.next_check = 0
+
+    def check(self, *, force=False):
+        now = self.clock()
+        require(abs(now - self.monotonic() - self.offset) < CLOCK_SKEW,
+                "suspend or unusable clock")
+        if force or now >= self.next_check:
+            require(self.lock(), "missing or lost sleep inhibitor")
+            self.next_check = now + 0.25
+
+
+class Stop:
+    """Same-UID, per-run abstract Unix datagram; no filesystem or numeric PID signalling."""
+
+    def __init__(self):
+        self.name = "mdp01-f05-r02-" + secrets.token_hex(16)
+        self.trigger = None
+
+    def __enter__(self):
+        self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_NONBLOCK)
+        try:
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
+            stop_buffer(self.socket, socket.SO_RCVBUF)
+            self.socket.bind("\0" + self.name)
+        except BaseException:
+            self.socket.close()
+            raise
+        return self
+
+    def __exit__(self, *_):
+        self.socket.close()
+
+    def interrupt(self, *_):
+        if self.trigger is None:
+            self.trigger = boot()
+
+    def receive(self):
+        try:
+            data, controls, flags, _ = self.socket.recvmsg(8, socket.CMSG_SPACE(12))
+        except BlockingIOError:
+            return self.trigger
+        if len(data) == 8 and not flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+            now = boot()
+            for level, kind, credentials in controls:
+                if level == socket.SOL_SOCKET and kind == socket.SCM_CREDENTIALS:
+                    _, uid, _ = struct.unpack("3i", credentials)
+                    trigger = struct.unpack("!Q", data)[0] / 1e9
+                    if uid == os.getuid() and 0 < trigger <= now:
+                        self.trigger = min(self.trigger, trigger) if self.trigger is not None else trigger
+        return self.trigger
+
+
+def stop_buffer(sock, option):
+    cap = PROFILE["stop_socket_buffer_bytes"]
+    sock.setsockopt(socket.SOL_SOCKET, option, cap // 2)
+    require(sock.getsockopt(socket.SOL_SOCKET, option) <= cap, "stop socket buffer outside profile")
+
+
+def request_stop(name):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_NONBLOCK) as client:
+        stop_buffer(client, socket.SO_SNDBUF)
+        trigger_ns = time.clock_gettime_ns(BOOT)
+        require(client.sendto(struct.pack("!Q", trigger_ns), "\0" + name) == 8,
+                "incomplete stop request")
+
+
+@contextmanager
+def signals_to(stop):
+    saved = {sig: signal.signal(sig, stop.interrupt) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for sig, previous in saved.items():
+            signal.signal(sig, previous)
+
+
+def prctl(option, value):
+    if LIBC.prctl(option, value, 0, 0, 0) != 0:
+        number = ctypes.get_errno()
+        raise OSError(number, os.strerror(number))
+
+
+@contextmanager
+def subreaper():
+    require(len(os.listdir("/proc/self/task")) == 1, "outer supervisor must be single-threaded")
+    try:
+        os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError:
+        pass
+    else:
+        raise Hold("outer supervisor already owns children")
+    old = ctypes.c_int()
+    prctl(37, ctypes.addressof(old))
+    prctl(36, 1)
+    try:
+        yield
+    finally:
+        prctl(36, old.value)
+
+
+def signal_child(fd, sig):
+    try:
+        signal.pidfd_send_signal(fd, sig)
+    except ProcessLookupError:
+        pass
+
+
+def adopt_and_reap(*, kill):
+    """Called after waiting the direct child; ECHILD confirms the subreaper domain is empty."""
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return True
+        if pid == 0:
+            break
+    if kill:
+        owner = os.getpid()
+        children = Path(f"/proc/self/task/{owner}/children").read_text().split()
+        for name in children:
+            try:
+                fd = os.pidfd_open(int(name))
+                try:
+                    fields = Path(f"/proc/{name}/stat").read_text().rsplit(") ", 1)[1].split()
+                    if int(fields[1]) == owner:
+                        signal_child(fd, signal.SIGKILL)
+                finally:
+                    os.close(fd)
+            except (FileNotFoundError, ProcessLookupError):
+                pass
+    return False
+
+
+@dataclass
+class Capture:
+    data: dict = field(default_factory=lambda: {"stdout": bytearray(), "stderr": bytearray()})
+    eof: set = field(default_factory=set)
+    overflow: set = field(default_factory=set)
+    reason: str | None = None
+    trigger: float | None = None
+    requested: float | None = None
+    signalled: float | None = None
+    waited: float | None = None
+    closed: float | None = None
+    exitcode: int | None = None
+    empty: bool = False
+
+    def hold(self, reason, trigger):
+        if self.reason is None:
+            self.reason, self.trigger = reason, trigger
+            self.requested = boot()
+        else:
+            self.trigger = min(trigger, self.trigger)
+
+    def drain(self, selector, key):
+        channel = key.data
+        data = self.data[channel]
+        limit = STDOUT_MAX if channel == "stdout" else STDERR_MAX
+        left = limit - len(data)
+        try:
+            chunk = os.read(key.fd, PIPE_BYTES if channel in self.overflow else min(PIPE_BYTES, left + 1))
+        except BlockingIOError:
+            return
+        if not chunk:
+            self.eof.add(channel)
+            selector.unregister(key.fileobj)
+        else:
+            data.extend(chunk[:left])
+            if len(chunk) > left:
+                self.overflow.add(channel)
+                self.hold(channel + " overflow", boot())
+
+    def record(self, lease):
+        cutoff = lease.end(self.trigger) if self.trigger is not None else lease.total
+        clean = (self.waited is not None and self.empty and self.eof == {"stdout", "stderr"}
+                 and self.closed is not None and self.closed < cutoff)
+        return {"reason": self.reason or (None if clean else "cleanup unconfirmed"),
+                "cleanup_confirmed": clean, "reaped": self.waited is not None, "empty": self.empty,
+                "eof": sorted(self.eof), "exitcode": self.exitcode,
+                "overflow": sorted(self.overflow),
+                "bytes": {key: len(value) for key, value in self.data.items()},
+                "t0": lease.start, "cutoff": cutoff, "trigger": self.trigger,
+                "requested": self.requested, "signal": self.signalled,
+                "waited": self.waited, "closed": self.closed}
+
+
+def capture(argv, *, cwd, env, lease, runtime, stop, result):
+    """Read only the remaining stream allowance plus one byte; discard excess in cleanup."""
+    owner = os.getpid()
+
+    def on_parent_loss():
+        prctl(1, signal.SIGTERM)  # Target is the direct F04 supervisor, before exec.
+        if os.getppid() != owner:
+            os._exit(125)
+
+    with subreaper(), selectors.DefaultSelector() as selector:
+        runtime.check(force=True)
+        require(stop.receive() is None and boot() < lease.start + lease.work,
+                "stop or work deadline before spawn")
+        child = subprocess.Popen(
+            argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, start_new_session=True, pipesize=PIPE_BYTES,
+            preexec_fn=on_parent_loss)
+        fd = None
+        try:
+            fd = os.pidfd_open(child.pid)
+            for name in ("stdout", "stderr"):
+                pipe = getattr(child, name)
+                os.set_blocking(pipe.fileno(), False)
+                selector.register(pipe, selectors.EVENT_READ, name)
+            selector.register(stop.socket, selectors.EVENT_READ, "stop")
+            while True:
+                now = boot()
+                if now >= lease.start + lease.work:
+                    result.hold("work deadline", lease.start + lease.work)
+                trigger = stop.receive()
+                if trigger is not None:
+                    result.hold("external stop", trigger)
+                if result.reason is None:
+                    try:
+                        runtime.check()
+                    except (OSError, Hold):
+                        result.hold("suspend protection lost", boot())
+                if result.waited is None and child.poll() is not None:
+                    result.exitcode, result.waited = child.returncode, boot()
+                    if child.returncode:
+                        result.hold("nonzero child exit", result.waited)
+                if result.waited is not None:
+                    result.empty = adopt_and_reap(kill=True)
+                    if not result.empty:
+                        result.hold("remaining descendants", boot())
+                if result.reason is not None and result.waited is None:
+                    if result.signalled is None:
+                        signal_child(fd, signal.SIGTERM)
+                        result.signalled = boot()
+                    if boot() >= lease.end(result.trigger) - lease.escalation_reserve:
+                        signal_child(fd, signal.SIGKILL)
+                if result.empty and len(result.eof) == 2:
+                    result.closed = boot()
+                    break
+                cutoff = lease.end(result.trigger) if result.trigger is not None else lease.total
+                if boot() >= cutoff:
+                    result.hold("cleanup deadline", cutoff)
+                    break
+                for key, _ in selector.select(min(POLL, max(0, cutoff - boot()))):
+                    if key.data != "stop":
+                        result.drain(selector, key)
+        except BaseException:
+            result.hold("console supervision failed", boot())
+            raise
+        finally:
+            # Exceptional setup/reads still get bounded cleanup, with no disk dependency.
+            if child.poll() is None:
+                if fd is None:
+                    child.kill()  # The direct, not-yet-reaped child still owns its PID.
+                else:
+                    signal_child(fd, signal.SIGKILL)
+            child.stdout.close()
+            child.stderr.close()
+            if fd is not None:
+                os.close(fd)
+            if result.closed is None:
+                end = lease.end(result.trigger) if result.trigger is not None else lease.total
+                while boot() < end:
+                    if child.poll() is not None:
+                        result.waited = result.waited or boot()
+                        result.exitcode = child.returncode
+                        result.empty = adopt_and_reap(kill=True)
+                        if result.empty:
+                            break
+                    time.sleep(POLL)

@@ -1,0 +1,192 @@
+SBC-05 | Statische Lesefassung von test_r01.py | Kein Ausführungspfad.
+
+"""Run the pinned 29 cases against R01, then test each hardening boundary."""
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import contract as b
+
+baseline = b.r08.load("reference", HERE.parent / "exp01_mdp01_b2_f01/test_b2.py")
+assert baseline.b is b
+confirm = baseline.confirm
+
+
+class Hardening(baseline.B2):
+    def transition(self, change):
+        verify = self.a._verified_wait
+
+        def between(*args):
+            verify(*args)
+            self.assertEqual(self.a.waited[1], 0)
+            change()
+
+        with patch.object(self.a, "_verified_wait", between):
+            self.reject()
+        self.assertIsNotNone(self.a.record)
+        self.assertFalse(hasattr(self.a, "anchor"))
+
+    def test_exit_after_wait(self):
+        self.transition(lambda: self.case.exit_file.write_bytes(b"1\n"))
+
+    def test_conflict_after_wait(self):
+        def change():
+            raw = self.case.exit_file.read_bytes()
+            self.assertEqual(raw, b"0\n")
+            self.case.exit_file.write_bytes(b"7\n")
+        self.transition(change)
+
+    def test_swap_after_wait(self):
+        def swap():
+            path = self.case.exit_file
+            path.rename(self.f.root / "original")
+            baseline.r.put(path, b"0\n")
+        self.transition(swap)
+
+    def test_missing_after_wait(self):
+        self.transition(self.case.exit_file.unlink)
+
+    def test_stable_changed_log(self):
+        self.transition(lambda: (self.f.slot / "f04.stderr").write_bytes(b"conflict"))
+
+    def test_no_reanchor(self):
+        self.transition(lambda: (self.f.slot / b.c.RESULT).touch())
+
+    def test_lost_original(self):
+        self.transition(lambda: delattr(self.a, "original"))
+
+    def test_foreign_observation(self):
+        self.transition(lambda: setattr(self.a, "record", b"{}"))
+
+    def bad(self, raw):
+        self.ledger.write_bytes(raw)
+        with patch.object(b, "sha", wraps=b.sha) as digest:
+            self.reject()
+            self.assertIsNone(self.a.waited)
+            self.assertFalse(any(b"observation" in item.args[0] for item in digest.call_args_list))
+        self.assertFalse((self.f.root / "decision").exists())
+
+    def duplicate(self, index, key, value):
+        raw = b.encode(self.records)
+        row = b.encode(self.records[index]).strip()
+        self.bad(raw.replace(row, b"{" + b.encode(key).strip() + b":" + value + b"," + row[1:], 1))
+
+    def test_duplicate_conflict(self):
+        self.duplicate(0, "commit", b'"wrong"')
+
+    def test_duplicate_same(self):
+        self.duplicate(0, "commit", b.encode(self.records[0]["commit"]).strip())
+
+    def test_nested_duplicate(self):
+        self.duplicate(0, "extra", b'{"a":{"x":1,"x":2}}')
+        with self.assertRaisesRegex(b.c.b.Hold, "duplicate"):
+            b.replay("x", b'[{"a":{"x":1,"x":2}}]')
+
+    def test_duplicate_model(self):
+        self.duplicate(1, "model", b'""')
+
+    def test_duplicate_checkpoint(self):
+        self.duplicate(-1, "checkpoint", b'""')
+
+    def test_invalid_structure(self):
+        self.bad(b'{"commit":')
+
+    def test_special_numbers(self):
+        for number in (b"NaN", b"Infinity", b"-Infinity", b"1e500"):
+            with self.subTest(number=number), self.assertRaises(ValueError):
+                b.replay("x", b'[{"count":' + number + b'}]')
+        self.bad(b.encode(self.records).replace(b'"count":9', b'"count":NaN'))
+
+    def test_noncanonical(self):
+        self.bad(b" " + b.encode(self.records))
+
+    def test_hold_reopen(self):
+        hold = self.f.root / "hold"
+        hold.write_bytes(b"prior")
+        self.reject()
+        self.assertEqual(b.SyntheticAttempt(self.case).qualify(confirm), "HOLD")
+        self.assertEqual(hold.read_bytes(), b"prior")
+
+    def test_hold_loss(self):
+        hold = self.f.root / "hold"
+        hold.write_bytes(b"prior")
+        self.reject()
+        attempt = self.f.root / "attempt"
+        self.assertTrue(json.loads(attempt.read_bytes())["prior_hold"])
+        hold.unlink()
+        fresh = b.SyntheticAttempt(self.case)
+        self.assertEqual(fresh.qualify(confirm), "HOLD")
+        self.assertIsNone(fresh.waited)
+        self.assertFalse(hold.exists())
+
+    def test_attempt_loss(self):
+        self.reject(lambda _: b"stop")
+        (self.f.root / "attempt").unlink()
+        fresh = b.SyntheticAttempt(self.case)
+        self.assertEqual(fresh.qualify(confirm), "HOLD")
+        self.assertIsNone(fresh.waited)
+
+    def test_partial_marker(self):
+        (self.f.root / "attempt").write_bytes(b"{")
+        self.assertEqual(self.a.qualify(confirm), "HOLD")
+        self.assertIsNone(self.a.waited)
+
+    def test_attempt_failure(self):
+        write = b.append
+
+        def fail(path, raw):
+            if path.name == "attempt":
+                raise OSError("creation")
+            write(path, raw)
+        with patch.object(b, "append", fail):
+            self.reject()
+        self.assertIsNone(self.a.waited)
+        self.assertEqual(b.SyntheticAttempt(self.case).qualify(confirm), "HOLD")
+
+    def test_attempt_readback(self):
+        write = b.append
+
+        def damage(path, raw):
+            write(path, raw)
+            if path.name == "attempt":
+                path.write_bytes(b"{}")
+        with patch.object(b, "append", damage):
+            self.reject()
+        self.assertIsNone(self.a.waited)
+
+    def test_delay(self):
+        real = b.c.r02.boot
+        with patch.object(b.c.r02, "boot", side_effect=[real() - 121, real()]):
+            self.reject()
+        self.assertIsNone(self.a.waited)
+
+    def test_same_origin(self):
+        real = b.c.r02.boot
+        earlier = real() - 3
+        with patch.object(b.c.r02, "boot", side_effect=lambda: earlier if not hasattr(self.a, "start") else real()):
+            self.accept()
+        run = json.loads(self.a.before[0]["consumed.json"][0])
+        self.assertEqual(run["t0"], earlier)
+        self.assertEqual(json.loads(self.a.record)["cutoff"], earlier + 180)
+
+    def test_reset(self):
+        def reset():
+            self.a.start += 1
+        self.transition(reset)
+
+    def test_expired_decision(self):
+        def expire(raw):
+            timer = patch.object(b.c.r02, "boot", return_value=self.a.start + 181)
+            timer.start()
+            self.addCleanup(timer.stop)
+            return confirm(raw)
+        self.reject(expire)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

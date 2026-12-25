@@ -1,0 +1,119 @@
+SBC-05 | Statische Lesefassung von check_host_offline.py | Kein Ausführungspfad.
+
+"""Read-only network snapshot for the local R04 operator; no run or approval path."""
+
+import argparse
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import subprocess
+import sys
+
+
+def query(*argv):
+    return subprocess.check_output(
+        argv, stdin=subprocess.DEVNULL, env={"PATH": "[STANDARDPFAD]", "LC_ALL": "C"},
+        text=True, timeout=2,
+    )
+
+
+def netns(path):
+    status = os.stat(path)
+    return f"{status.st_dev}:{status.st_ino}"
+
+
+def links():
+    rows = json.loads(query("[SYSTEMWERKZEUG]", "-j", "link", "show"))
+    if not any(row["ifname"] == "lo" and "LOOPBACK" in row["flags"] for row in rows):
+        raise ValueError("loopback link missing")
+    return sorted((row["ifindex"], row["ifname"], "UP" in row["flags"]) for row in rows)
+
+
+def loopback(address):
+    value = ipaddress.ip_address(address)
+    return (getattr(value, "ipv4_mapped", None) or value).is_loopback
+
+
+def local_route(row, family):
+    if row.get("dev") != "lo" or row.get("type") not in {"local", "broadcast", "unicast"}:
+        return False
+    if {"gateway", "via", "nexthops", "nhid", "encap"} & row.keys():
+        return False
+    target = ipaddress.ip_network(row["dst"], strict=False)
+    permitted = ipaddress.ip_network("127.0.0.0/8" if family == "-4" else "::1/128")
+    return target.version == permitted.version and target.subnet_of(permitted)
+
+
+def external_peers(family):
+    # Numeric INET socket tables only; never resolve names or open an INET socket.
+    output = query("[SYSTEMWERKZEUG]", "-H", "-n", "-a", "-O", family,
+                   "-A", "tcp,udp,raw,dccp,sctp,mptcp")
+    count = 0
+    for line in output.splitlines():
+        _, state, _, _, _, peer = line.split(maxsplit=6)[:6]
+        host, port = peer.rsplit(":", 1)
+        host = host.strip("[]").split("%", 1)[0]
+        if host in {"*", "0.0.0.0", "::"} and port in {"*", "0"} and state in {"LISTEN", "UNCONN"}:
+            continue
+        if host == "*" or not loopback(host):
+            count += 1
+    return count
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--host-boot")
+    parser.add_argument("--host-netns", help="device:inode from host PID 1 (same boot)")
+    args = parser.parse_args()
+    _, hard = resource.getrlimit(resource.RLIMIT_AS)
+    cap = min(hard, 128 * 1024**2) if hard != resource.RLIM_INFINITY else 128 * 1024**2
+    resource.setrlimit(resource.RLIMIT_AS, (cap, hard))
+
+    before_ns = netns("[NAMESPACE]")
+    boot = Path("[BOOTREFERENZ]").read_text().strip()
+    host_ok = (
+        args.host_boot == boot
+        and re.fullmatch(r"[0-9]+:[0-9]+", args.host_netns or "") is not None
+        and args.host_netns == before_ns
+    )
+    print(f"netns {before_ns}; supplied host reference matches: {host_ok}")
+
+    before_links = links()
+    up = sum(name != "lo" and admin_up for _, name, admin_up in before_links)
+    print(f"non-loopback links administratively UP: {up}")
+    clear = host_ok and up == 0
+    for family in ("-4", "-6"):
+        routes = json.loads(query("[SYSTEMWERKZEUG]", "-j", family, "route", "show", "table", "all"))
+        rules = json.loads(query("[SYSTEMWERKZEUG]", "-j", family, "rule", "show"))
+        stock = [{"priority": 0, "src": "all", "table": "local"},
+                 {"priority": 32766, "src": "all", "table": "main"}]
+        if family == "-4":
+            stock.append({"priority": 32767, "src": "all", "table": "default"})
+        other_routes = sum(not local_route(row, family) for row in routes)
+        peers = external_peers(family)
+        print(f"{family}: routes outside loopback={other_routes}; "
+              f"standard routing rules={rules == stock}; non-loopback socket peers={peers}")
+        clear = clear and other_routes == peers == 0 and rules == stock
+
+    nm = query("[SYSTEMWERKZEUG]", "--system", "--auto-start=no", "--timeout=1s", "get-property",
+               "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager",
+               "org.freedesktop.NetworkManager", "NetworkingEnabled").strip()
+    print(f"NetworkManager networking disabled: {nm == 'b false'}")
+    stable = before_ns == netns("[NAMESPACE]") and before_links == links()
+    print(f"namespace and link inventory unchanged at both samples: {stable}")
+    if not (clear and nm == "b false" and stable):
+        print("STOP / HOLD: network snapshot did not pass")
+        return 2
+    print("Network snapshot PASS only; reconnect prevention and operator verification remain separate.")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, KeyError, TypeError, MemoryError, subprocess.SubprocessError) as exc:
+        print(f"STOP / HOLD: snapshot incomplete ({type(exc).__name__})", file=sys.stderr)
+        sys.exit(2)

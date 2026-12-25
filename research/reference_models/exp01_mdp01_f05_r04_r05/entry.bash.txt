@@ -1,0 +1,38 @@
+SBC-05 | Statische Lesefassung von entry.bash | Kein Ausführungspfad.
+
+# Source in the existing bound local Bash terminal; the two children are serial.
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    exit 2
+fi
+
+mdp01_r05_once() {
+    if [[ $# != 5 || -z ${XDG_SESSION_ID:-} || $2 != "$XDG_SESSION_ID" ]]; then
+        builtin printf '%s\n' 'STOP / HOLD: bound local session and five arguments required' >&2
+        return 2
+    fi
+    local original=$1 session=$2 preflight=$3 approval_id=$4 approval_sha256=$5
+    local entry=${BASH_SOURCE[0]} outer_exit
+    local launcher=${entry%/*}/launcher.py
+    if [SYSTEMWERKZEUG] -I -S -B "$launcher" run --original "$original" \
+        --session "$session" --preflight "$preflight" --operator-entry "$entry" \
+        --approval-id "$approval_id" --approval-sha256 "$approval_sha256"; then
+        outer_exit=$?
+    else
+        outer_exit=$?
+    fi
+    if [SYSTEMWERKZEUG] -I -S -B "$launcher" close --session "$session" \
+        --approval-id "$approval_id" --approval-sha256 "$approval_sha256" \
+        --outer-exit "$outer_exit"; then
+        builtin printf '%s\n' 'PASS: gebundener Gesamtabschluss einmal angenommen'
+    else
+        builtin printf '%s\n' 'STOP / HOLD: kein bestätigter Gesamtabschluss' >&2
+        return 2
+    fi
+}
+
+if mdp01_r05_once "$@"; then
+    unset -f mdp01_r05_once
+    return 0
+fi
+unset -f mdp01_r05_once
+return 2

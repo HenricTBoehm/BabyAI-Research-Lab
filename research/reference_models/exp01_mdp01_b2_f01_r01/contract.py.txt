@@ -1,0 +1,278 @@
+SBC-05 | Statische Lesefassung von contract.py | Kein Ausführungspfad.
+
+"""B2-F01-R01. Private synthetic fixture only, no operational admission."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location(
+    "r08", HERE.parent / "exp01_mdp01_f05_r04_r08_a/test_contract.py")
+r08 = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(r08)
+c = r08.c
+require = c.b.require
+encode = c.b.canonical
+sha = c.b.sha
+OWNER = "[QUELLBINDUNG ENTFERNT]"
+REVIEW = "[QUELLBINDUNG ENTFERNT]"
+RISK = "C1: undetected change after last validation until acceptance; no atomic continuity"
+ACCEPTED = "SYNTHETIC LOCAL DEVELOPMENT ACCEPTED"
+
+
+def operational_start():
+    raise PermissionError("R08-B BLOCKED")
+
+
+def pilot_acceptance():
+    raise PermissionError("PRQ-10 HOLD-NOT-AUTHORIZED")
+
+
+def append(path, raw):
+    with path.open("xb") as stream:
+        require(stream.write(raw) == len(raw), "short write")
+        stream.flush()
+        os.fsync(stream.fileno())
+    fd = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    require(path.read_bytes() == raw, "readback")
+
+
+def unique(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, "duplicate key")
+        result[key] = value
+    return result
+
+
+def forbidden(value):
+    raise ValueError("non-integer journal number")
+
+
+def replay(run, raw):
+    records = json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
+                         parse_constant=forbidden, parse_float=forbidden)
+    require(type(records) is list and len(records) == 17 and encode(records) == raw,
+            "noncanonical journal")
+    require(all(type(row) is dict for row in records), "journal object required")
+    # Synthetic counting model. Verify the commit before each transition.
+    head = sha(run.encode())
+    state = 0
+    for step in range(1, 9):
+        event = encode(dict(step=step, previous=head, observation=step % 3))
+        head = sha(event)
+        require(encode(records[2 * step - 2]) == encode(dict(commit=head)), "journal commit")
+        state += step % 3
+        require(records[2 * step - 1] == dict(update=head, model=sha(encode(dict(count=state)))),
+                "unbound update")
+    require(len(records) == 17 and encode(records[-1]) == encode(dict(checkpoint=head, count=state)),
+            "checkpoint")
+
+
+def bind_clock(driver, attempt):
+    # Only the temporary R06 driver is adapted. All later lease reads must agree.
+    original = driver.read_text()
+    entry = "raise SystemExit("
+    require(original.count(entry) == 1, "foreign test driver")
+    adapter = f"""
+import json
+import sys
+controller = fixture["c"]
+start = json.loads(Path({str(attempt)!r}).read_bytes())["t0"]
+lease_type = controller.r02.Lease
+
+def bound_lease(now):
+    controller.b.require(controller.seconds(start) and start <= now < start + 180, "expired attempt")
+    if "run" in sys.argv[1:2]:
+        controller.b.require(now < start + 120, "work expired")
+    else:
+        controller.b.require(now == start, "new deadline origin")
+    return lease_type(start)
+
+controller.r02.Lease = bound_lease
+"""
+    driver.write_text(original.replace(entry, adapter + entry))
+
+
+class SyntheticAttempt(r08.model.Attempt):
+    def __init__(self, case):
+        super().__init__()
+        self.case = case
+        self.root = case.f.root
+        self.state = "NOT AUTHORIZED"
+        self.history = None
+        self.verifiable = False
+
+    def observe(self, fixture):
+        raise PermissionError("use qualify once")
+
+    def _verified_wait(self, f, controller, pid, observed):
+        # Capture the exact return value consumed by R08-A, including the final marker.
+        read = r08.model.snapshot
+        captured = []
+
+        def capture(case, module):
+            evidence = read(case, module)
+            captured.append(evidence)
+            return evidence
+
+        with patch.object(r08.model, "snapshot", capture):
+            super()._bind(f, controller, pid, observed)
+        require(len(captured) == 1, "missing original evidence")
+        slots, inventory = captured[0]
+        self.original = self.fingerprint(slots, inventory)
+        self.observation = self.record
+        self.outer = self.waited
+        self.check_slots(slots, inventory)
+
+    @staticmethod
+    def fingerprint(slots, inventory):
+        return encode(dict(inventory=inventory,
+                           slots={k: [sha(raw), key] for k, (raw, key) in slots.items()}))
+
+    def check_slots(self, slots, inventory):
+        initial, previous = self.before
+        raw = slots[c.RESULT][0]
+        wait = c.document(self.observation)
+        marker = c.document(raw.rsplit(b"\n", 2)[-2] + b"\n")
+        proposal = marker["operator"]
+        first, claim = initial[c.RESULT][0].splitlines(keepends=True)
+        technical = c.document(first)
+        claimed = c.document(claim)
+        require(claimed["acceptance"] == "CLAIMED" and type(claimed["outer_exit"]) is int
+                and claimed["outer_exit"] == 0 and claimed["consumption_sha256"] ==
+                sha(slots["consumed.json"][0]), "invalid claim")
+        consumed = c.document(slots["consumed.json"][0])
+        require(self.fingerprint(slots, inventory) == self.original
+                and self.record == self.observation and self.waited == self.outer
+                and all(type(n) is int for n in self.waited)
+                and self.outer == (wait["instance"]["pid"], 0)
+                and wait["verified"] == sha(raw) and wait["evidence"] == sha(encode(proposal))
+                and inventory == previous == proposal["audit_inventory_sha256"]
+                and slots["f04.exit"][0] == b"0\n" and technical["status"] == "AUDITED"
+                and type(technical["exitcode"]) is int and technical["exitcode"] == 0
+                and proposal["closure_sha256"] == {k: sha(first if k == c.RESULT else v[0])
+                                                   for k, v in initial.items()},
+                "unbound technical evidence")
+        require(c.seconds(self.start) and self.start == json.loads(self.consumption)["t0"],
+                "changed start")
+        lease = c.r02.Lease(self.start)
+        require(all(c.seconds(t) and t == self.start for t in
+                    (consumed["t0"], technical["t0"], proposal["t0"]))
+                and technical["cutoff"] == proposal["cutoff"] == wait["cutoff"] == lease.total
+                and self.start <= technical["waited"] <= technical["closed"] < self.start + lease.work
+                and technical["closed"] <= wait["waited_at"] < lease.total, "deadline origin")
+
+    def snapshot(self):
+        slots, inventory = r08.model.snapshot(self.case.f, c)
+        self.check_slots(slots, inventory)
+        with self.case.f.private_root(self.case.f.logs) as (fd, _):
+            ledger, identity = c.snapshot_file(fd, "synthetic.json", 4096)
+        run = self.case.f.argv.approval_sha256
+        require((sha(ledger), identity) == self.ledger and self.owner.read_bytes() == self.owner_raw
+                and (self.root / "attempt").read_bytes() == self.consumption
+                and not os.path.lexists(self.root / "hold"), "changed inputs")
+        require(sha(self.owner_raw) == run and self.case.f.argv.approval_id == r08.r.RUN_ID,
+                "changed admission")
+        replay(run, ledger)
+        return sha(encode(dict(profile="B2-F01-R01-SYNTHETIC", owner=OWNER, review=REVIEW,
+                               run=run, inventory=inventory, ledger=[sha(ledger), identity],
+                               slots={k: [sha(raw), key] for k, (raw, key) in slots.items()})))
+
+    def _bind(self, f, controller, pid, observed):
+        require(type(pid) is int and type(self.waited[0]) is int
+                and type(self.waited[1]) is int and self.waited == (pid, 0)
+                and c.seconds(observed), "outer wait")
+        self._verified_wait(f, controller, pid, observed)
+        self.state = "TECHNICAL COMPLETION OBSERVED"
+        wait = json.loads(self.record)
+        require(c.seconds(wait["cutoff"]) and wait["cutoff"] == json.loads(self.consumption)["t0"] + 180
+                and type(wait["status"]) is int and wait["status"] == 0, "deadline/status")
+        self.anchor = self.snapshot()
+        require(observed <= c.r02.boot() < wait["cutoff"], "expired before confirmation")
+        self.state = "EVIDENCE VERIFIED"
+        challenge = encode(dict(wait=wait, anchor=self.anchor, risk=RISK,
+                                scope="synthetic", operator="fixture", prior_hold=False))
+        answer = self.operator(challenge)
+        require(type(answer) is bytes and answer == b"CONFIRM " + sha(challenge).encode(),
+                "operator")
+        require(self.snapshot() == self.anchor and self.record == encode(wait)
+                and self.waited == (pid, 0) and all(type(n) is int for n in self.waited)
+                and self.state == "EVIDENCE VERIFIED", "evidence changed")
+        validated = c.r02.boot()
+        require(c.seconds(validated) and observed <= validated < wait["cutoff"], "validation late")
+        receipt = encode(dict(challenge=json.loads(challenge), reply=answer.decode(),
+                              validated=validated, scope=ACCEPTED))
+        append(self.root / "decision", receipt)
+        end = c.r02.boot()
+        require(c.seconds(end) and validated <= end < wait["cutoff"], "sync late")
+        self.decision_identity = c.file_identity((self.root / "decision").lstat())
+        require(not os.path.lexists(self.root / "hold") and c.r02.boot() < wait["cutoff"],
+                "late or stopped")
+        self.history = receipt
+        self.state = self.decision = ACCEPTED
+        self.verifiable = True
+
+    def qualify(self, operator):
+        if self.used or self.state != "NOT AUTHORIZED":
+            raise RuntimeError("spent")
+        f = self.case.f
+        if any(os.path.lexists(self.root / name) for name in ("attempt", "decision", "loss")):
+            self.used = True
+            self.state = "HOLD"
+            return self.state
+        self.operator = operator
+        try:
+            self.start = c.r02.boot()
+            require(c.seconds(self.start), "invalid start")
+            self.consumption = encode(dict(run=f.argv.approval_sha256, t0=self.start,
+                                           prior_hold=os.path.lexists(self.root / "hold")))
+            append(self.root / "attempt", self.consumption)
+            require(not json.loads(self.consumption)["prior_hold"] and type(self.case) is r08.Contract
+                    and f.root.parent == Path(os.environ["R06_FIXTURES"])
+                    and not f.slot.exists() and not (self.root / "decision").exists()
+                    and not os.path.lexists(self.root / "hold"), "foreign or spent fixture")
+            owner = f.logs / f"owner-{f.argv.approval_id}.json"
+            require(sha(owner.read_bytes()) == f.argv.approval_sha256, "owner")
+            self.owner = owner
+            self.owner_raw = encode(f.approval)
+
+            with f.private_root(f.logs) as (fd, _):
+                raw, key = c.snapshot_file(fd, "synthetic.json", 4096)
+            self.ledger = (sha(raw), key)
+            replay(f.argv.approval_sha256, raw)
+            bind_clock(self.case.driver, self.root / "attempt")
+            require((self.root / "attempt").read_bytes() == self.consumption
+                    and self.start <= c.r02.boot() < self.start + 120, "invalid or expired attempt")
+            self.state = "CONSUMED"
+            with patch.dict(os.environ, {"XDG_SESSION_ID": r08.r.SESSION}):
+                super().observe(self.case)
+            require(self.history is not None, "no completed decision")
+        except Exception as error:
+            self.used = True
+            self.state = self.decision = "HOLD"
+            if not os.path.lexists(self.root / "hold"):
+                append(self.root / "hold", encode(dict(reason=str(error)[:200])))
+        return self.state
+
+    def review(self):
+        require(self.history is not None, "no local observation")
+        try:
+            require(self.verifiable and not (self.root / "loss").exists()
+                    and c.file_identity((self.root / "decision").lstat()) == self.decision_identity
+                    and (self.root / "decision").read_bytes() == self.history
+                    and self.snapshot() == self.anchor, "custody discrepancy")
+        except Exception as error:
+            if self.verifiable:
+                self.verifiable = False
+                self.state = self.decision = "HOLD"
+                append(self.root / "loss", encode(dict(detected=c.r02.boot(),
+                       decision=sha(self.history), reason=str(error)[:200],
+                       order="unknown", reusable=False)))
+        return self.verifiable

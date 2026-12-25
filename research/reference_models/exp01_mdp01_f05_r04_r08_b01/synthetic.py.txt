@@ -1,0 +1,93 @@
+SBC-05 | Statische Lesefassung von synthetic.py | Kein Ausführungspfad.
+
+"""Private in-memory doubles. Each object represents one hypothetical lease."""
+from adapter import Evidence, Frame, LinuxV2, PROBES, exact, hierarchy
+from contract import (Binding, Hold, CONTROLLERS, PROFILE, SANDBOX, Task, require,
+                      transitions, va_bound)
+
+
+class Fixture:
+    def __init__(self, binding, parents):
+        require(type(binding) is Binding, "missing fixture binding")
+        self.binding = binding
+        self.parents = parents
+        self.state = "new"
+        self.live = {}
+        self.sequence = 0
+
+    def prepare(self, authority, controllers, settings, readback):
+        require(self.state == "new", "configuration locked")
+        self.state = "spent"
+        self.effective = hierarchy(self.binding, self.parents)
+        require(authority is True and exact(controllers, CONTROLLERS), "delegation")
+        require(exact(settings, LinuxV2.plan()) and exact(readback, settings), "configuration")
+        self.controls = readback
+        self.original = (self.binding, self.parents, self.controls, self.effective)
+        self.state = "configured"
+
+    def unchanged(self):
+        if not exact((self.binding, self.parents, self.controls, self.effective), self.original):
+            self.state = "spent"
+            raise Hold("changed domain")
+
+    def permits(self, tasks, memory, swap, cpu_us):
+        require(self.state in ("configured", "armed"), "no settings")
+        self.unchanged()
+        require(all(type(n) is int and n >= 0 for n in (tasks, memory, swap, cpu_us)),
+                "invalid charge")
+        cap, group, allowed_swap, quota, _ = self.effective
+        return tasks <= cap and memory <= group and swap <= allowed_swap and cpu_us <= quota
+
+    def probe(self):
+        require(self.state == "configured", "probe order")
+        # Counterfactual boundary requests; none is a real allocation.
+        cap, group, swap, quota, period = self.effective
+        settings = dict(self.controls)
+        require(int(settings["pids.max"]) == cap and int(settings["memory.max"]) == group
+                and int(settings["memory.swap.max"]) == swap
+                and settings["cpu.max"] == f"{quota} {period}", "probe mismatch")
+        require(self.permits(cap, group, swap, quota)
+                and not self.permits(cap + 1, 0, 0, 0)
+                and not self.permits(1, group + 1, 0, 0)
+                and not self.permits(1, 0, 1, 0)
+                and not self.permits(1, 0, 0, quota + 1), "boundary probe")
+        for role, limit in (("entry", PROFILE.host_as_bytes), ("learner", PROFILE.sandbox_as_bytes)):
+            try:
+                va_bound((Task(role, 1, 1, 1, limit + 1, limit + 1),), cap, True)
+            except Hold:
+                continue
+            raise Hold("unlimited address space")
+        self.state = "armed"
+
+    def spawn(self, role):
+        require(self.state == "armed" and role not in self.live, "birth gate")
+        self.unchanged()
+        require(len(self.live) < self.effective[0], "pids.max")
+        require(any(roles == (*self.live, role) for _, roles in transitions() if roles),
+                "unplanned overlap")
+        self.sequence += 1
+        limit = PROFILE.sandbox_as_bytes if role in SANDBOX else PROFILE.host_as_bytes
+        task = Task(role, self.sequence, self.sequence, self.sequence, limit, limit)
+        va_bound((*self.live.values(), task), self.effective[0], True)
+        self.live[role] = task
+
+    def simulate(self):
+        require(self.state == "armed" and not self.live, "not ready")
+        frames = []
+        for phase, roles in transitions():
+            for role in tuple(self.live):
+                if role not in roles:
+                    del self.live[role]
+            for role in roles:
+                if role not in self.live:
+                    self.spawn(role)
+            tasks = tuple(self.live[role] for role in roles)
+            # Fabricated group charge includes cache, scratch and pipe pages.
+            charge = (len(tasks) * 24 + 48 + 16 + 1) << 20 if tasks else 0
+            require(self.permits(len(tasks), charge, 0, 0), "group pressure")
+            frames.append(Frame(phase, self.binding, self.parents, tasks, self.controls, True, True,
+                                bool(tasks), charge, 0, len(tasks), True))
+        self.state = "closed"
+        return Evidence(self.binding, PROFILE, CONTROLLERS, self.parents, self.effective,
+                        "fixture-only", LinuxV2.plan(), self.controls, PROBES, tuple(frames),
+                        not self.live)

@@ -1,0 +1,167 @@
+SBC-05 | Statische Lesefassung von adapter.py | Kein Ausführungspfad.
+
+"""Inactive cgroup-v2 plan and offline receipt validation. No system interface."""
+from dataclasses import dataclass, fields, is_dataclass
+from contract import (Binding, CONTROLLERS, Hold, PROFILE, Profile, SANDBOX, Status,
+                      Task, require, transitions, va_bound)
+
+
+def controls(profile):
+    require(type(profile) is Profile and profile == PROFILE, "foreign contract")
+    Profile.parse({f.name: getattr(profile, f.name) for f in fields(Profile)})
+    return (("pids.max", str(profile.tasks)),
+            ("memory.max", str(profile.group_bytes)),
+            ("memory.swap.max", str(profile.swap_bytes)),
+            ("cpu.max", f"{profile.quota_us} {profile.period_us}"))
+
+
+@dataclass(frozen=True, slots=True)
+class Parent:
+    inode: int
+    parent: int
+    available: tuple[str, ...]
+    forwarded: tuple[str, ...]
+    pids: int
+    memory: int
+    swap: int
+    quota: int
+    period: int
+
+
+@dataclass(frozen=True, slots=True)
+class Frame:
+    phase: str
+    domain: Binding
+    ancestors: tuple[Parent, ...]
+    tasks: tuple[Task, ...]
+    readback: tuple[tuple[str, str], ...]
+    inherited: bool
+    sealed: bool
+    populated: bool
+    charged_bytes: int
+    swap_bytes: int
+    task_count: int
+    prebound: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Evidence:
+    binding: Binding
+    profile: Profile
+    controllers: tuple[str, ...]
+    ancestors: tuple[Parent, ...]
+    effective: tuple[int, ...]
+    authority: str
+    configured: tuple[tuple[str, str], ...]
+    readback: tuple[tuple[str, str], ...]
+    enforcement: tuple[str, ...]
+    frames: tuple[Frame, ...]
+    retained_empty: bool
+    origin: str = "fixture"
+
+
+def exact(value, expected):
+    # Python equality alone equates True with 1, and 0.0 with 0.
+    if type(value) is not type(expected):
+        return False
+    if type(expected) is tuple:
+        return len(value) == len(expected) and all(exact(a, b) for a, b in zip(value, expected))
+    if is_dataclass(expected):
+        return all(exact(getattr(value, f.name), getattr(expected, f.name))
+                   for f in fields(expected))
+    return value == expected
+
+
+def hierarchy(binding, parents):
+    # Two synthetic levels: hierarchy root and immediate delegated parent.
+    require(type(parents) is tuple and len(parents) == 2, "incomplete ancestry")
+    seen = {binding.inode}
+    previous = 0
+    limits = PROFILE
+    for node in parents:
+        require(type(node) is Parent and type(node.parent) is int and node.parent == previous
+                and type(node.inode) is int and node.inode > 0 and node.inode not in seen,
+                "ancestor identity")
+        require(exact(node.available, CONTROLLERS) and exact(node.forwarded, CONTROLLERS),
+                "controller delegation")
+        require(all(type(v) is int for v in (node.pids, node.memory, node.swap, node.quota, node.period))
+                and node.pids >= limits.tasks and node.memory >= limits.group_bytes
+                and node.swap >= 0 and node.quota >= node.period > 0, "ancestor bottleneck")
+        seen.add(node.inode)
+        previous = node.inode
+    # The leaf is at least as restrictive in every dimension in this fixture.
+    return (limits.tasks, limits.group_bytes, limits.swap_bytes, limits.quota_us, limits.period_us)
+
+
+PROBES = ("ninth-task-denied", "group-cache-pipes-scratch-accounted", "swap-denied",
+          "quota-throttled", "host-as-denied", "sandbox-as-denied", "no-migration")
+
+
+def validate(expected, evidence, now_ns, chain):
+    require(type(expected) is Binding and type(evidence) is Evidence, "missing receipt")
+    expected.__post_init__()
+    require(type(evidence.origin) is str and evidence.origin == "fixture"
+            and exact(evidence.binding, expected), "foreign evidence")
+    require(type(now_ns) is int and expected.issued_ns <= now_ns < expected.expires_ns,
+            "stale binding")
+    require(exact(evidence.controllers, CONTROLLERS), "controller absent")
+    require(type(evidence.authority) is str and evidence.authority == "fixture-only",
+            "no simulated authority")
+    require(exact(evidence.ancestors, chain)
+            and exact(evidence.effective, hierarchy(expected, chain)), "ancestor change")
+    wanted = controls(evidence.profile)
+    require(exact(evidence.configured, wanted) and exact(evidence.readback, wanted),
+            "setting or readback mismatch")
+    require(exact(evidence.enforcement, PROBES), "missing simulated enforcement")
+    require(type(evidence.frames) is tuple, "missing timeline")
+    previous = {}
+    seen = set()
+    last_birth = 0
+    for (phase, roles), frame in zip(transitions(), evidence.frames, strict=True):
+        require(type(frame) is Frame and exact(frame.phase, phase)
+                and exact(frame.domain, expected) and exact(frame.ancestors, chain)
+                and exact(frame.readback, wanted)
+                and frame.sealed is True and frame.populated is bool(roles), "phase or domain")
+        require(frame.prebound is True and type(frame.charged_bytes) is int
+                and 0 <= frame.charged_bytes <= PROFILE.group_bytes
+                and type(frame.swap_bytes) is int and frame.swap_bytes == 0
+                and type(frame.task_count) is int and frame.task_count == len(frame.tasks),
+                "accounting or late admission")
+        va_bound(frame.tasks, PROFILE.tasks, frame.inherited)
+        require(exact(tuple(task.role for task in frame.tasks), roles), "unaccounted task")
+        active = {}
+        for task in frame.tasks:
+            identity = (task.tid, task.birth)
+            if task.role in previous:
+                require(exact(task, previous[task.role]), "identity or limit changed")
+            else:
+                require(identity not in seen and task.tid == task.tgid
+                        and task.birth > last_birth, "replayed birth")
+                last_birth = task.birth
+                seen.add(identity)
+            active[task.role] = task
+        previous = active
+    require(not previous and evidence.retained_empty is True, "final emptiness")
+
+
+def assess(expected, evidence, now_ns, chain):
+    try:
+        validate(expected, evidence, now_ns, chain)
+    except (Hold, TypeError, ValueError, AttributeError):
+        return Status.HOLD
+    return Status.SYNTHETIC
+
+
+class LinuxV2:
+    """No executable target backend or target admission branch exists."""
+    @staticmethod
+    def plan(profile=PROFILE):
+        return controls(profile)
+
+    @staticmethod
+    def apply(*args, **kwargs):
+        raise PermissionError("HOLD: target operations disabled")
+
+    @staticmethod
+    def admit(*args, **kwargs):
+        return Status.HOLD

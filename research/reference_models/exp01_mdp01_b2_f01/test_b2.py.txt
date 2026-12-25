@@ -1,0 +1,241 @@
+SBC-05 | Statische Lesefassung von test_b2.py | Kein Ausführungspfad.
+
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import contract as b
+
+r = b.r08.r
+
+
+def confirm(challenge):
+    return b"CONFIRM " + b.sha(challenge).encode()
+
+
+class B2(unittest.TestCase):
+    def setUp(self):
+        self.case = b.r08.Contract()
+        self.addCleanup(self.case.doCleanups)
+        self.case.setUp()
+        self.f = self.case.f
+        self.a = b.SyntheticAttempt(self.case)
+        self.ledger = self.f.logs / "synthetic.json"
+        records = []
+        previous = b.sha(self.f.argv.approval_sha256.encode())
+        count = 0
+        for i in range(1, 9):
+            previous = b.sha(b.encode(dict(previous=previous, step=i, observation=i % 3)))
+            records.append(dict(commit=previous))
+            count += i % 3
+            records.append(dict(update=previous, model=b.sha(b.encode(dict(count=count)))))
+        records.append(dict(checkpoint=previous, count=count))
+        self.records = records
+        r.put(self.ledger, b.encode(records))
+
+    def reject(self, reply=confirm):
+        self.assertEqual(self.a.qualify(reply), "HOLD")
+        self.assertIsNone(self.a.history)
+        self.assertTrue((self.f.root / "hold").exists())
+
+    def accept(self):
+        state = self.a.qualify(confirm)
+        reason = self.f.root / "hold"
+        self.assertEqual(state, b.ACCEPTED, reason.read_text() if reason.exists() else "")
+        self.assertTrue(self.a.review())
+
+    def test_complete(self):
+        self.accept()
+        receipt = json.loads(self.a.history)
+        challenge = receipt["challenge"]
+        wait = challenge["wait"]
+        self.assertEqual(self.a.waited, (wait["instance"]["pid"], 0))
+        self.assertIs(type(wait["status"]), int)
+        self.assertLessEqual(wait["waited_at"], receipt["validated"])
+        self.assertLess(receipt["validated"], wait["cutoff"])
+        self.assertEqual(challenge["risk"], b.RISK)
+        self.assertIn("no atomic continuity", b.RISK)
+        self.assertEqual(receipt["reply"].encode(), confirm(b.encode(challenge)))
+
+    def test_no_owner(self):
+        next(self.f.logs.glob("owner-*.json")).unlink()
+        self.reject()
+
+    def test_wrong_profile(self):
+        self.f.argv.approval_sha256 = "0" * 64
+        self.reject()
+
+    def test_consumption(self):
+        self.case.inject('rm -- "$4/f05-$5/consumed.json"')
+        self.reject()
+
+    def test_repeat(self):
+        self.accept()
+        with self.assertRaises(RuntimeError):
+            self.a.qualify(confirm)
+        self.assertEqual(b.SyntheticAttempt(self.case).qualify(confirm), "HOLD")
+        self.assertEqual((self.f.root / "decision").read_bytes(), self.a.history)
+
+    def test_wait_lost(self):
+        wait = os.waitpid
+
+        def lost(*args):
+            wait(*args)
+            raise ChildProcessError
+
+        with patch.object(os, "waitpid", lost):
+            self.reject()
+        self.assertIsNone(self.a.waited)
+
+    def test_signal(self):
+        self.case.inject("kill -KILL $$")
+        self.reject()
+        self.assertTrue(os.WIFSIGNALED(self.a.waited[1]))
+
+    def test_print_then_error(self):
+        self.case.inject("exit 7")
+        self.reject()
+        self.assertIn(b"VERIFIED intermediate", self.a.output)
+        self.assertEqual(os.waitstatus_to_exitcode(self.a.waited[1]), 7)
+
+    def test_marker_only(self):
+        self.reject(lambda _: b"")
+        self.assertIn(b"VERIFIED", (self.f.slot / b.c.RESULT).read_bytes())
+        with self.assertRaises(RuntimeError):
+            self.a.qualify(confirm)
+
+    def test_loss_before_validation(self):
+        def remove(raw):
+            self.case.exit_file.unlink()
+            return confirm(raw)
+        self.reject(remove)
+
+    def test_changed(self):
+        def change(raw):
+            self.case.exit_file.write_bytes(b"1\n")
+            return confirm(raw)
+        self.reject(change)
+
+    def test_replacement(self):
+        def replace(raw):
+            path = self.case.exit_file
+            path.rename(self.f.root / "old")
+            r.put(path, b"0\n")
+            return confirm(raw)
+        self.reject(replace)
+
+    def test_loss_after(self):
+        self.accept()
+        self.case.exit_file.unlink()
+        self.assertFalse(self.a.review())
+        self.assertTrue((self.f.root / "loss").is_file())
+        self.assertEqual((self.f.root / "decision").read_bytes(), self.a.history)
+        r.put(self.case.exit_file, b"0\n")
+        self.assertFalse(self.a.review())
+
+    def test_commit(self):
+        self.records[0] = {}
+        self.ledger.write_bytes(b.encode(self.records))
+        self.reject()
+
+    def test_update(self):
+        self.records[3]["update"] = self.records[0]["commit"]
+        self.ledger.write_bytes(b.encode(self.records))
+        self.reject()
+
+    def test_checkpoint(self):
+        self.ledger.write_bytes(b.encode(self.records[:-1]))
+        self.reject()
+
+    def test_model(self):
+        self.records[1]["model"] = "0" * 64
+        self.ledger.write_bytes(b.encode(self.records))
+        self.reject()
+
+    def test_cleanup(self):
+        data = json.loads(r.documents(self.f.evidence, 1000))
+        phase = data["phases"][0]
+        phase["cleanup_confirmed"] = False
+        with self.assertRaises(b.c.b.Hold):
+            b.c.checked_phase(phase, 1000, 121000, 181000)
+
+    def test_prior_hold(self):
+        (self.f.root / "hold").write_bytes(b"prior")
+        self.reject()
+        self.assertIsNone(self.a.waited)
+
+        self.assertEqual((self.f.root / "hold").read_bytes(), b"prior")
+
+    def test_changed_wait(self):
+        def change(raw):
+            self.a.waited = (self.a.waited[0], False)
+            return confirm(raw)
+        self.reject(change)
+
+    def test_late_answer(self):
+        def delayed(raw):
+            cutoff = json.loads(raw)["wait"]["cutoff"]
+            timer = patch.object(b.c.r02, "boot", return_value=cutoff)
+            timer.start()
+            self.addCleanup(timer.stop)
+            return confirm(raw)
+        self.reject(delayed)
+
+    def test_total(self):
+        clock = b.c.r02.boot
+
+        def late():
+            if self.a.waited is not None:
+                return json.loads(self.a.before[0]["consumed.json"][0])["t0"] + 180
+            return clock()
+        with patch.object(b.c.r02, "boot", late):
+            self.reject()
+
+    def test_work(self):
+        data = json.loads(r.documents(self.f.evidence, 1000))
+        phase = data["phases"][0]
+        phase["checked_ms"] = data["work_end_ms"]
+        with self.assertRaises(b.c.b.Hold):
+            b.c.checked_phase(phase, 1000, 121000, 181000)
+
+    def test_supervision(self):
+        self.reject(lambda _: None)
+
+    def test_pilot(self):
+        with self.assertRaises(PermissionError):
+            b.pilot_acceptance()
+
+    def test_no_r08b(self):
+        self.accept()
+        with self.assertRaises(PermissionError):
+            b.operational_start()
+
+    def test_start(self):
+        with self.assertRaises(PermissionError):
+            b.operational_start()
+
+    def test_strict_types(self):
+        for value in (True, False, "0", float("nan"), float("inf")):
+            self.assertFalse(b.c.seconds(value))
+        self.a.waited = (123, False)
+        with self.assertRaises(b.c.b.Hold):
+            self.a._bind(self.f, b.c, 123, 123.0)
+
+    def test_sync(self):
+        sync = os.fsync
+
+        def fail(fd):
+            if Path(f"[FD-REFERENZ]/{fd}").readlink().name == "decision":
+                raise OSError("sync")
+            sync(fd)
+        with patch.object(os, "fsync", fail):
+            self.reject()
+        self.assertTrue((self.f.root / "decision").exists())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

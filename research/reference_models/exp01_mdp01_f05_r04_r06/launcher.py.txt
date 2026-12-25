@@ -1,0 +1,687 @@
+SBC-05 | Statische Lesefassung von launcher.py | Kein Ausführungspfad.
+
+"""Supervised admission for the single pinned R02/F04 workload."""
+
+import argparse
+import fcntl
+from hashlib import sha256
+import json
+import math
+import os
+from pathlib import Path
+import re
+import resource
+import select
+import stat
+import sys
+import termios
+import time
+
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+R02 = HERE.with_name("exp01_mdp01_f05_r02")
+R02_SHA = "[QUELLBINDUNG ENTFERNT]"
+VERSION = "MDP01-F05-R04-R02-supervised-suspend-v0.1.0"
+PROFILE_PATH = REPO / ("research/ECA-01-EXP-01-MDP01-F05-R04-R02-"
+                       "Supervised-Suspend-Operating-Profile-v0.1.0.md")
+PROFILE_SHA = "[QUELLBINDUNG ENTFERNT]"
+FILES = ("entry.bash", "launcher.py", "test_closure.py", "README.md", "POSITIVE-LIST.txt")
+ENTRY = HERE / "entry.bash"
+BASH = ("[SYSTEMWERKZEUG]", "--noprofile", "--norc", "-p")
+RESULT = "r02-result.json"
+DIGEST = r"[a-f0-9]{64}"
+STAGE_SHA = "[QUELLBINDUNG ENTFERNT]"
+
+
+def bootstrap_r02():
+    # Check the private bytes before putting the historical directory on sys.path.
+    def source_bytes(path):
+        if path.resolve(strict=True) != path:
+            raise RuntimeError("redirected private R02 source")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise RuntimeError("nonregular private R02 source")
+            return stream.read(2 * 1024**2 + 1)
+
+    manifest = source_bytes(R02 / "SHA256SUMS")
+    if sha256(manifest).hexdigest() != R02_SHA:
+        raise RuntimeError("private R02 manifest mismatch")
+    for line in manifest.decode("ascii").splitlines():
+        expected, path = line.split("  ", 1)
+        if sha256(source_bytes(REPO / path)).hexdigest() != expected:
+            raise RuntimeError("private R02 source mismatch")
+    for name in ("launcher", "bindings", "supervision", "inhibitor"):
+        if (name in sys.modules or os.path.lexists(R02 / f"{name}.pyc")
+                or os.path.lexists(R02 / name)):
+            raise RuntimeError("unbound private R02 import")
+    if os.path.lexists(R02 / "__pycache__"):
+        raise RuntimeError("unbound private R02 bytecode")
+
+
+bootstrap_r02()
+sys.path.insert(0, str(R02))
+try:
+    import launcher as r02
+    import supervision as s
+finally:
+    sys.path.pop(0)
+b = r02.b
+
+FINDINGS = {
+    "ac_online": True,
+    "battery_status_checked": True,
+    "lid_open_and_display_topology_checked": True,
+    "logind_idle_action_ignore": True,
+    "cinnamon_idle_ac_timeout_zero": True,
+    "cinnamon_idle_battery_timeout_zero": True,
+    "regular_manual_paths_checked_within_evidenced_scope": True,
+    "lid_fallback_can_ignore_sleep_block": True,
+    "suspend_target_mask_only_for_evidenced_path": True,
+    "local_offline_preflight_passed": True,
+    "local_stop_terminal_match_passed": True,
+}
+ASSURANCES = {
+    "local_supervision_and_stop": True,
+    "stable_power": True,
+    "no_privileged_or_direct_sleep_bypass": True,
+    "original_checkout_and_toolchain_held_unchanged": True,
+    "lid_open_and_display_topology_unchanged": True,
+    "idle_power_policy_and_mask_unchanged": True,
+    "no_manual_sleep": True,
+    "host_offline_until_full_closure": True,
+    "automatic_and_independent_reconnect_excluded": True,
+    "stop_hold_on_loss_or_uncertainty": True,
+    "bound_invocation_only_no_retry_or_resume": True,
+    "preserve_consumption_and_disclose_gaps": True,
+}
+RISKS = ["R1", "R2", "R3", "R4", "R5", "R6", "R7"]
+
+
+def source_extension():
+    raw = b.file_bytes(HERE / "SHA256SUMS")
+    entries = b.entries(raw, len(FILES))
+    b.require(entries.keys() == {HERE.relative_to(REPO) / name for name in FILES},
+              "incomplete supervised source manifest")
+    for path, digest in entries.items():
+        b.require(b.sha(b.file_bytes(REPO / path)) == digest, "supervised source mismatch")
+    positive = b.file_bytes(HERE / "POSITIVE-LIST.txt").decode("ascii").splitlines()
+    b.require(positive == sorted({str(path) for path in entries} | {
+        str((HERE / "SHA256SUMS").relative_to(REPO))}), "candidate positive list mismatch")
+    b.require(b.sha(b.file_bytes(PROFILE_PATH)) == PROFILE_SHA, "operating profile mismatch")
+    return {"contract_version": VERSION, "candidate_manifest_sha256": b.sha(raw),
+            "operating_profile_sha256": PROFILE_SHA}
+
+
+def private_document(path):
+    with b.private_root(path.parent, read_only=True) as (fd, _):
+        return b.read_private(fd, path.name, b.APPROVAL_MAX, mode=0o400)
+
+
+def net_namespace():
+    status = os.stat("[NAMESPACE]")
+    return f"{status.st_dev}:{status.st_ino}"
+
+
+def check_window(window):
+    start, end = window["start_boottime_ns"], window["end_boottime_ns"]
+    now = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+    b.require(type(start) is int and type(end) is int
+              and 0 < start <= end <= now
+              and now - start < b.PROFILE["preflight_seconds"] * 10**9,
+              "foreign, future or stale preflight window")
+
+
+def technical_evidence(raw, host):
+    value = json.loads(raw)
+    window = {key: value["window"][key] for key in ("start_boottime_ns", "end_boottime_ns")}
+    check_window(window)
+    operator, tty = value["operator"], value["stop_terminal"]["tty"]
+    b.require(isinstance(operator, str) and 0 < len(operator) <= 64
+              and operator.isprintable() and operator == operator.strip()
+              and isinstance(tty, str) and re.fullmatch(r"/dev/(pts/[0-9]{1,10}|tty[0-9]{1,10})", tty),
+              "unbound operator or local stop terminal")
+    identity = host | {"net_namespace": net_namespace()}
+    expected = {"window": window, "host": identity, "operator": operator,
+                "stop_terminal": {"tty": tty, "host": identity}, "findings": FINDINGS}
+    b.require(b.canonical(expected) == raw, "foreign or incomplete preflight protocol")
+    return expected | {"preflight_sha256": b.sha(raw)}
+
+
+def inspect(args, log):
+    extension = source_extension()
+    binding = r02.inspect(args.original, args.session, log)
+    b.require(binding["source"]["r02_manifest"] == R02_SHA, "private R02 manifest mismatch")
+    return binding | extension | {
+        "operator_entry": ["exec", *entry_argv(args)],
+        "technical_evidence": technical_evidence(private_document(args.preflight), binding["host"])}
+
+
+def owner_confirmation(binding):
+    evidence = binding["technical_evidence"]
+    return {"operating_assurances": ASSURANCES | {
+                "operator": evidence["operator"], "stop_terminal": evidence["stop_terminal"]},
+            "accepted_residual_risks": RISKS}
+
+
+def entry_argv(args):
+    return [*BASH, str(ENTRY), str(args.original), args.session, str(args.preflight), str(args.log_root)]
+
+
+def observer(args):
+    """Bind the existing Bash wait owner, not a second caller's status argument."""
+    pid = os.getppid()
+    proc = Path("/proc") / str(pid)
+    argv = [*entry_argv(args), args.approval_id, args.approval_sha256]
+    with (proc / "cmdline").open("rb") as stream:
+        expected = b"\0".join(map(os.fsencode, argv)) + b"\0"
+        b.require(stream.read(len(expected) + 1) == expected
+                  and (proc / "exe").resolve(strict=True) == Path(BASH[0]).resolve(strict=True)
+                  and args.session == os.environ.get("XDG_SESSION_ID"),
+                  "bound Bash wait owner required")
+    start = int((proc / "stat").read_text().rsplit(") ", 1)[1].split()[19])
+    b.require(os.getppid() == pid and start > 0, "observer disappeared")
+    return {"pid": pid, "start_ticks": start}
+
+
+def operate(args, directory, log, stop):
+    preflight_t0 = r02.boot()
+    wait_owner = observer(args)
+    b.identifier(args.approval_id)
+    approval_file = b.read_private(directory, f"owner-{args.approval_id}.json", b.APPROVAL_MAX,
+                                   mode=0o400)
+    b.require(b.sha(approval_file) == args.approval_sha256, "Owner approval digest mismatch")
+    binding = inspect(args, log)
+    expected = {"run_id": args.approval_id, "binding": binding,
+                "owner_confirmation": owner_confirmation(binding)}
+    b.read_approval(directory, args.approval_id, args.approval_sha256, expected)
+    r02.require_offline()
+    with r02.Logind() as logind, logind.inhibit(stop.name) as effective:
+        runtime = r02.RuntimeCheck(effective)
+        runtime.check(force=True)
+        with b.private_root(b.log_path()) as (_, current_log), \
+                b.private_root(binding["evidence"]["path"]) as (_, current_evidence):
+            b.require(current_log == log and current_evidence == binding["evidence"],
+                      "bound evidence/log roots changed before consumption")
+        check_window(binding["technical_evidence"]["window"])
+        b.require(stop.receive() is None and r02.boot() < preflight_t0 + b.PROFILE["preflight_seconds"],
+                  "preflight stopped or late")
+        lease = r02.Lease(r02.boot())
+        receipt = {"approval_sha256": args.approval_sha256, "approval": expected,
+                   "stop_socket": stop.name, "t0": lease.start, "observer": wait_owner}
+        b.require(len(b.canonical(receipt)) <= b.APPROVAL_MAX, "consumption receipt too large")
+        with b.consume(directory, args.approval_id, receipt) as run_log:
+            finish(args, log, run_log, stop, runtime, lease, binding, b.canonical(receipt))
+
+
+def document(raw, keys=None):
+    try:
+        value = json.loads(raw)
+        canonical = json.dumps(value, sort_keys=True, ensure_ascii=True,
+                               separators=(",", ":"), allow_nan=False).encode("ascii") + b"\n"
+    except ValueError as exc:
+        raise b.Hold("invalid closure JSON") from exc
+    b.require(type(value) is dict and canonical == raw
+              and (keys is None or value.keys() == set(keys.split())),
+              "ambiguous or incomplete closure document")
+    return value
+
+
+def integer(value, minimum=0):
+    return type(value) is int and value >= minimum
+
+
+def seconds(value):
+    return type(value) in (float, int) and 0 < value < 2**53 and math.isfinite(value)
+
+
+def hash_value(value):
+    return type(value) is str and re.fullmatch(DIGEST, value) is not None
+
+
+def file_identity(info):
+    return [info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_size,
+            info.st_ctime_ns, info.st_mtime_ns]
+
+
+def snapshot_file(parent, name, cap):
+    fd = os.open(name, b.READ, dir_fd=parent)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        b.require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                  and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o600
+                  and b.mount_id(fd) == b.mount_id(parent) and info.st_size <= cap, "unsafe evidence file")
+        raw = stream.read(cap + 1)
+        identity = file_identity(info)
+        b.require(len(raw) == info.st_size and identity == file_identity(os.fstat(fd))
+                  and identity == file_identity(os.stat(name, dir_fd=parent, follow_symlinks=False)),
+                  "evidence file changed during read")
+        return raw, identity
+
+
+def checked_phase(phase, start, cutoff, total):
+    b.require(phase.keys() == set(
+        "accepted reason stop_requested_ms first_signal_batch_ms root_pid root_wait empty_ms "
+        "cleanup_end_ms checked_ms cleanup_confirmed control_eof waited signal_errors message "
+        "wait4_max_rss_kib wait4_user_ms wait4_system_ms".split()), "incomplete phase record")
+    pid, root_wait, waited = phase["root_pid"], phase["root_wait"], phase["waited"]
+    b.require(phase["accepted"] is True and phase["cleanup_confirmed"] is True
+              and phase["control_eof"] is True and phase["reason"] is None
+              and phase["stop_requested_ms"] is None and phase["first_signal_batch_ms"] is None
+              and phase["signal_errors"] == [] and integer(pid, 1)
+              and type(root_wait) is list and len(root_wait) == 2 and integer(root_wait[0])
+              and root_wait[0] == 0 and type(waited) is dict and str(pid) in waited
+              and all(re.fullmatch(r"[1-9][0-9]*", p) and integer(code) and code == 0
+                      for p, code in waited.items())
+              and all(integer(phase[key]) for key in ("wait4_max_rss_kib", "wait4_user_ms", "wait4_system_ms"))
+              and all(integer(t, 1) for t in (root_wait[1], phase["empty_ms"], phase["checked_ms"],
+                                              phase["cleanup_end_ms"]))
+              and start <= root_wait[1] <= phase["empty_ms"] <= phase["checked_ms"] < cutoff
+              and phase["checked_ms"] < phase["cleanup_end_ms"] == total
+              and type(phase["message"]) is dict, "unaccepted F04 phase/Wait/EOF")
+    return phase["checked_ms"]
+
+
+def complete_console(raw, lease, waited):
+    value = document(raw, "nonce t0_ms work_end_ms total_end_ms checked_ms phases observed status publication")
+    nonce, start, work, total = (value[k] for k in ("nonce", "t0_ms", "work_end_ms", "total_end_ms"))
+    b.require(type(nonce) is str and re.fullmatch(r"[a-f0-9]{32}", nonce)
+              and value["status"] == "COMPLETE" and type(value["phases"]) is list
+              and len(value["phases"]) == 2 and all(integer(t, 1) for t in (start, work, total, value["checked_ms"]))
+              and start >= int(lease.start * 1000)
+              and work == start + lease.work * 1000 and total == work + lease.cleanup * 1000,
+              "incomplete F04 audit console or foreign time basis")
+    writer, audit = value["phases"]
+    publication = value["publication"]
+    written = checked_phase(writer, start, work, total)
+    audited = checked_phase(audit, written, work, total)
+    published = checked_phase(publication, value["checked_ms"], total, total)
+    metrics = value["observed"]
+    b.require(metrics.keys() == set("peak_sampled_tasks_including_supervisor peak_sampled_sum_va_kib "
+                                   "peak_sampled_sum_rss_kib peak_sampled_threads_by_child_comm "
+                                   "sampled_identities".split())
+              and integer(metrics["sampled_identities"], 1) and metrics["sampled_identities"] <= 512
+              and all(integer(n, 1) for n in metrics["peak_sampled_threads_by_child_comm"].values())
+              and audited <= value["checked_ms"] < work and published <= int(waited * 1000)
+              and integer(metrics["peak_sampled_tasks_including_supervisor"], 1)
+              and metrics["peak_sampled_tasks_including_supervisor"] <= b.PROFILE["f04_sampled_tasks"]
+              and integer(metrics["peak_sampled_sum_va_kib"]) and metrics["peak_sampled_sum_va_kib"] <= 2 * 1024**2
+              and integer(metrics["peak_sampled_sum_rss_kib"]) and metrics["peak_sampled_sum_rss_kib"] <= 384 * 1024,
+              "invalid phase order or sampled resource ceiling")
+    return value
+
+
+def audit_inventory(binding, console, cutoff):
+    """Take a bounded descriptor-relative snapshot of the retained F04 audit chain."""
+    inventory, anchors = {}, {}
+    remaining = b.PROFILE["f04_retained_bytes"]
+    files = 0
+
+    def scan(fd, prefix, depth):
+        nonlocal remaining, files
+        b.require(depth <= 3, "unexpected F04 evidence depth")
+        b.owned_directory(fd, private=True)
+        start = file_identity(os.fstat(fd))
+        inventory[prefix] = start
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                b.require(len(inventory) < b.PROFILE["f04_retained_files"] + 4
+                          and r02.boot() < cutoff, "F04 evidence traversal limit")
+                name = entry.name
+                relative = f"{prefix}{name}"
+                if entry.is_dir(follow_symlinks=False):
+                    child = os.open(name, b.DIR, dir_fd=fd)
+                    try:
+                        b.require(b.mount_id(child) == b.mount_id(fd), "redirected audit directory")
+                        scan(child, relative + "/", depth + 1)
+                        b.require(inventory[relative + "/"] == file_identity(
+                            os.stat(name, dir_fd=fd, follow_symlinks=False)), "audit directory replaced")
+                    finally:
+                        os.close(child)
+                else:
+                    raw, identity = snapshot_file(fd, name, remaining)
+                    remaining -= len(raw)
+                    files += 1
+                    b.require(files <= b.PROFILE["f04_retained_files"], "F04 retained slot limit")
+                    inventory[relative] = [identity, b.sha(raw)]
+                    if prefix == "" and name in ("f04-binding.json", "f04-audit.json", "f04-closure.json"):
+                        anchors[name] = raw
+        b.require(start == file_identity(os.fstat(fd)), "audit directory changed during read")
+
+    root = Path(binding["evidence"]["path"])
+    name = f"mdp01-f04-{console['nonce']}"
+    with b.private_root(root, read_only=True) as (parent, current):
+        b.require(current == binding["evidence"], "foreign F04 evidence parent")
+        fd = os.open(name, b.DIR, dir_fd=parent)
+        try:
+            b.require(b.mount_id(fd) == b.mount_id(parent), "foreign F04 run mount")
+            scan(fd, "", 0)
+            b.require(inventory[""] == file_identity(
+                os.stat(name, dir_fd=parent, follow_symlinks=False)), "F04 run directory replaced")
+        finally:
+            os.close(fd)
+
+    writer, audit = (phase["message"] for phase in console["phases"])
+    publication = console["publication"]["message"]
+    final = document(anchors["f04-closure.json"])
+    facts = document(anchors["f04-audit.json"], "exact_f01 steps checkpoint_sha256 model learner_transport "
+                     "f02_reaped_identities max_exchange_ns retained_before_audit_and_closure_bytes "
+                     "retained_files_before_reports")
+    f04_binding = document(anchors["f04-binding.json"], "nonce source_sha256 f03_source_sha256 mode seed "
+                           "t0_boottime_ms work_end_ms total_end_ms accepted_steps_limit retained_bytes "
+                           "retained_files host_peak_logical_bytes host_peak_files observed_task_ceiling "
+                           "host_as_bytes retry exploration")
+    hashes = writer["process_sha256"]
+    transport = facts["learner_transport"]
+    limits = {"retained_bytes": b.PROFILE["f04_retained_bytes"],
+              "retained_files": b.PROFILE["f04_retained_files"],
+              "host_peak_logical_bytes": b.PROFILE["f04_peak_bytes"], "host_peak_files": b.PROFILE["f04_peak_files"],
+              "observed_task_ceiling": b.PROFILE["f04_sampled_tasks"], "host_as_bytes": b.PROFILE["host_process_va_bytes"]}
+    b.require(writer.keys() == set("binding_sha256 session terminal_sha256 model process_sha256 "
+                                   "stage_bytes stage_files stage_sha256 writer_proc_io".split())
+              and publication.keys() == {"sha256"}
+              and hash_value(writer["terminal_sha256"]) and hash_value(facts["checkpoint_sha256"])
+              and hash_value(writer["model"]) and writer["model"] == facts["model"]
+              and type(writer["session"]) is str
+              and re.fullmatch(r"EXP-F02-SYNTHETIC-MDP01-[A-F0-9]{32}", writer["session"])
+              and f"data/{writer['session']}/" in inventory
+              and integer(writer["stage_bytes"], 1) and writer["stage_bytes"] <= 48 * 1024**2
+              and integer(writer["stage_files"], 1) and writer["stage_files"] <= 256
+              and writer["stage_sha256"] == STAGE_SHA
+              and all(integer(n) for n in writer["writer_proc_io"].values())
+              and transport.keys() == {"request_bytes", "stdout_bytes", "stderr_bytes"}
+              and all(integer(n) for n in transport.values()) and sum(transport.values()) <= 114_720
+              and integer(facts["max_exchange_ns"], 1) and facts["max_exchange_ns"] <= 5_000_000_000
+              and integer(facts["retained_before_audit_and_closure_bytes"], 1)
+              and facts["retained_before_audit_and_closure_bytes"] <= limits["retained_bytes"] - 4096 - 8192
+              and integer(facts["retained_files_before_reports"], 1)
+              and facts["retained_files_before_reports"] <= limits["retained_files"] - 2
+              and f04_binding["exploration"] == "NOT AUTHORIZED"
+              and all(integer(f04_binding[key]) and f04_binding[key] == limit for key, limit in limits.items())
+              and b.sha(anchors["f04-binding.json"]) == writer["binding_sha256"]
+              and b.sha(anchors["f04-audit.json"]) == audit["audit_sha256"]
+              and b.sha(anchors["f04-closure.json"]) == publication["sha256"]
+              and b.canonical(facts) == b.canonical({k: v for k, v in audit.items() if k != "audit_sha256"})
+              and facts["exact_f01"] is True and integer(facts["steps"]) and facts["steps"] == 8
+              and integer(facts["f02_reaped_identities"], 32)
+              and final["status"] == "OBSERVED_COMPLETE"
+              and all(b.canonical({"value": final[key]}) == b.canonical({"value": console[key]})
+                      for key in ("nonce", "t0_ms", "work_end_ms", "total_end_ms", "checked_ms", "phases"))
+              and f04_binding["nonce"] == console["nonce"] and f04_binding["mode"] == "FIXED-SYNTHETIC-EIGHT"
+              and f04_binding["source_sha256"] == b.ORIGINAL[3]
+              and f04_binding["f03_source_sha256"] == b.ORIGINAL[2] and f04_binding["seed"] is None
+              and integer(f04_binding["accepted_steps_limit"]) and f04_binding["accepted_steps_limit"] == 8
+              and integer(f04_binding["retry"]) and f04_binding["retry"] == 0
+              and all(integer(f04_binding[f04_key], 1) and f04_binding[f04_key] == console[outer_key]
+                      for f04_key, outer_key in (("t0_boottime_ms", "t0_ms"), ("work_end_ms", "work_end_ms"),
+                                                ("total_end_ms", "total_end_ms")))
+              and type(hashes) is list and len(hashes) == 16 and all(hash_value(h) for h in hashes)
+              and all(inventory[f"process/process-{index:02d}.json"][1] == digest
+                      for index, digest in enumerate(hashes, 1)), "incomplete bound F04 audit chain")
+    return b.sha(b.canonical(inventory))
+
+
+def finish(args, log, run_log, stop, runtime, lease, binding, consumed):
+    """Historical R02 capture and audit with a same-slot, read-only inventory anchor."""
+    result = r02.Capture()
+    audited = False
+    nonce = inventory = closure_error = None
+    try:
+        try:
+            r02.capture(binding["argv"], cwd=args.original, env=r02.CLEAN, lease=lease,
+                        runtime=runtime, stop=stop, result=result)
+        finally:
+            b.log_write(run_log, "f04.jsonl", result.data["stdout"])
+            b.log_write(run_log, "f04.stderr", result.data["stderr"])
+            code = "unknown" if result.exitcode is None else str(result.exitcode)
+            b.log_write(run_log, "f04.exit", (code + "\n").encode("ascii"))
+        facts = result.record(lease)
+        b.require(facts["cleanup_confirmed"] and facts["reason"] is None
+                  and type(result.exitcode) is int and result.exitcode == 0 and not result.data["stderr"]
+                  and seconds(result.waited) and seconds(result.closed)
+                  and lease.start <= result.waited <= result.closed < lease.start + lease.work,
+                  "unaccepted or late outer capture")
+        console = complete_console(bytes(result.data["stdout"]), lease, result.waited)
+        logged = Path(log["path"]) / f"f05-{args.approval_id}"
+        with b.private_root(logged, read_only=True) as (checked, _):
+            b.require(os.path.samestat(os.fstat(run_log), os.fstat(checked)), "run log root changed")
+            expected = {"f04.jsonl": result.data["stdout"], "f04.stderr": b"", "f04.exit": b"0\n",
+                        "consumed.json": consumed}
+            for name, raw in expected.items():
+                b.require(b.read_private(checked, name, b.SLOTS[name]) == raw, "console log readback mismatch")
+            r02.check_finish(runtime, stop, lease)
+            inventory = audit_inventory(binding, console, lease.total)
+            r02.audit_original(args.original, logged)
+            b.require(audit_inventory(binding, console, lease.total) == inventory, "audit evidence changed")
+            nonce = console["nonce"]
+            r02.check_finish(runtime, stop, lease)
+        audited = True
+    except Exception as exc:
+        closure_error = f"{type(exc).__name__}: {exc}"[:240]
+        raise
+    finally:
+        report = result.record(lease) | {"status": "AUDITED" if audited else "HOLD",
+                                         "f04_nonce": nonce, "audit_inventory_sha256": inventory,
+                                         "consumption_sha256": b.sha(consumed),
+                                         "closure_error": closure_error,
+                                         "console_sha256": {name: b.sha(data)
+                                                            for name, data in result.data.items()}}
+        b.log_write(run_log, RESULT, b.canonical(report))
+    r02.check_finish(runtime, stop, lease)
+
+
+def closure_identity(raw, args, log, wait_owner):
+    receipt = document(raw, "approval_sha256 approval t0 stop_socket observer")
+    approval = receipt["approval"]
+    binding = approval["binding"]
+    b.require(receipt["observer"] == wait_owner and all(integer(n, 1) for n in receipt["observer"].values())
+              and approval["run_id"] == args.approval_id
+              and b.sha(b.canonical(approval)) == receipt["approval_sha256"] == args.approval_sha256
+              and all(binding.get(key) == value for key, value in source_extension().items())
+              and binding["operator_entry"] == ["exec", *entry_argv(args)]
+              and binding["log"] == log and seconds(receipt["t0"])
+              and type(receipt["stop_socket"]) is str
+              and re.fullmatch(r"mdp01-f05-r02-[a-f0-9]{32}", receipt["stop_socket"]),
+              "foreign consumption, observer, deadline or stop binding")
+    return receipt
+
+
+def closure_evidence(documents, receipt, args, *, outer_exit, observed):
+    b.require(type(outer_exit) is int and outer_exit == 0, "outer process HOLD or missing exit")
+    approval = receipt["approval"]
+    binding = approval["binding"]
+    host = {"boot": r02.boot_id(), "machine": b.sha(Path("[SYSTEMIDENTITÄT]").read_bytes()),
+            "uid": os.getuid(), "session": args.session}
+    evidence = binding["technical_evidence"]
+    b.require(binding["host"] == host and args.session == os.environ.get("XDG_SESSION_ID")
+              and evidence["host"] == host | {"net_namespace": net_namespace()}
+              and evidence["stop_terminal"]["host"] == evidence["host"], "foreign closure session")
+    result = document(documents[RESULT], "reason cleanup_confirmed reaped empty eof exitcode overflow trigger "
+                      "requested signal waited closed t0 cutoff bytes status closure_error console_sha256 "
+                      "f04_nonce audit_inventory_sha256 consumption_sha256")
+    stdout, stderr = documents["f04.jsonl"], documents["f04.stderr"]
+    lease = r02.Lease(receipt["t0"])
+    b.require(result["status"] == "AUDITED" and result["closure_error"] is None
+              and result["reason"] is None and result["cleanup_confirmed"] is True
+              and result["reaped"] is True and result["empty"] is True
+              and result["eof"] == ["stderr", "stdout"] and integer(result["exitcode"]) and result["exitcode"] == 0
+              and result["overflow"] == [] and result["trigger"] is None
+              and result["requested"] is None and result["signal"] is None
+              and all(seconds(t) for t in (result["t0"], result["cutoff"], result["waited"],
+                                            result["closed"], observed))
+              and result["t0"] == lease.start and result["cutoff"] == lease.total
+              and lease.start <= result["waited"] <= result["closed"] < lease.start + lease.work
+              and result["closed"] <= observed < lease.total
+              and all(integer(n) for n in result["bytes"].values())
+              and result["bytes"] == {"stdout": len(stdout), "stderr": 0}
+              and result["console_sha256"] == {"stdout": b.sha(stdout), "stderr": b.sha(stderr)}
+              and documents["f04.exit"] == b"0\n" and not stderr
+              and hash_value(result["audit_inventory_sha256"])
+              and result["consumption_sha256"] == b.sha(documents["consumed.json"]),
+              "unaccepted technical closure")
+    console = complete_console(stdout, lease, result["waited"])
+    inventory = audit_inventory(binding, console, lease.total)
+    b.require(result["f04_nonce"] == console["nonce"] and result["audit_inventory_sha256"] == inventory,
+              "foreign or changed audited inventory")
+    expected = {"run_id": approval["run_id"], "boot": binding["host"]["boot"],
+                 "operator": evidence["operator"], "stop_terminal": evidence["stop_terminal"],
+                 "closure_sha256": {name: b.sha(raw) for name, raw in documents.items()},
+                 "approval_sha256": receipt["approval_sha256"], "outer_exit": outer_exit,
+                 "observer": receipt["observer"], "stop_socket": receipt["stop_socket"],
+                 "audit_inventory_sha256": inventory, "t0": lease.start, "cutoff": lease.total,
+                 "outer_observed_by_boottime": observed, "prior_hold": False,
+                 "assurances_met_without_gap_until_full_closure": True}
+    return b.canonical(expected), lease.total
+
+
+def accept_closure(proposal, cutoff):
+    operator_raw, digest = confirm_operator(proposal, cutoff)
+    b.require(b.sha(operator_raw) == digest and proposal == operator_raw,
+               "missing or unaccepted operator closure confirmation")
+    return b.canonical({"acceptance": "VERIFIED", "operator_sha256": digest,
+                        "observer_cutoff_cs": math.floor(cutoff * 100) - 1,
+                        "operator": json.loads(operator_raw)})
+
+
+def confirm_operator(proposal, cutoff):
+    source, sink = sys.stdin.fileno(), sys.stdout.fileno()
+    b.require(os.isatty(source) and os.isatty(sink) and os.ttyname(source) == os.ttyname(sink)
+              and os.tcgetpgrp(source) == os.getpgrp()
+              and termios.tcgetattr(source)[3] & termios.ICANON,
+              "bound local operator terminal required")
+    digest = b.sha(proposal)
+    reply = f"CONFIRM NO PRIOR HOLD {digest}\n".encode("ascii")
+    print("Private Abschlussvorlage:\n" + proposal.decode("ascii")
+          + "Nur bei selbst beobachtetem Exit, geprüften Bindungen, lückenloser Einhaltung "
+          "und ohne vorherigen HOLD diese Zeile bestätigen; sonst HOLD:\n"
+          + reply.decode("ascii"), end="", flush=True)
+    alarm = os.timerfd_create(time.CLOCK_BOOTTIME, flags=os.TFD_CLOEXEC)
+    try:
+        os.timerfd_settime(alarm, flags=os.TFD_TIMER_ABSTIME, initial=cutoff)
+        readable, _, _ = select.select([source, alarm], [], [])
+        b.require(readable == [source] and r02.boot() < cutoff, "operator confirmation missing or late")
+    finally:
+        os.close(alarm)
+    b.require(os.read(source, len(reply) + 1) == reply and r02.boot() < cutoff,
+              "operator did not confirm without prior HOLD")
+    return proposal, digest
+
+
+def append_receipt(fd, raw, size):
+    b.require(size + len(raw) <= b.SLOTS[RESULT], "closure exceeds existing result slot")
+    b.require(os.write(fd, raw) == len(raw), "incomplete closure receipt")
+    os.fsync(fd)
+
+
+def close(args, directory, log, observed):
+    """Claim the one decision in the existing result slot; incomplete claims mean HOLD."""
+    wait_owner = observer(args)
+    b.identifier(args.approval_id)
+    # Keep the existing consume lock ordering and never decide during consumption.
+    # main() owns this parent descriptor up to the end of the command.
+    fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    run_log = os.open(f"f05-{args.approval_id}", b.DIR, dir_fd=directory)
+    try:
+        b.owned_directory(run_log, private=True)
+        b.require(b.mount_id(run_log) == b.mount_id(directory), "foreign run mount")
+        fcntl.flock(run_log, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        consumed, consumed_identity = snapshot_file(run_log, "consumed.json", b.APPROVAL_MAX)
+        closure_identity(consumed, args, log, wait_owner)
+        result, result_identity = snapshot_file(run_log, RESULT, b.SLOTS[RESULT])
+        b.require(args.result_fd >= 10 and file_identity(os.fstat(args.result_fd)) == result_identity
+                  and b.mount_id(args.result_fd) == b.mount_id(run_log), "foreign observer result descriptor")
+        b.require(result.count(b"\n") == 1 and result.endswith(b"\n"),
+                  "existing or interrupted closure receipt")
+        flags = os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        fd = os.open(RESULT, flags, dir_fd=run_log)
+        try:
+            info = os.fstat(fd)
+            b.require(file_identity(info) == result_identity, "closure result slot changed")
+            claim = b.canonical({"acceptance": "CLAIMED", "outer_exit": args.outer_exit,
+                                 "observed": observed, "consumption_sha256": b.sha(consumed)})
+            append_receipt(fd, claim, len(result))
+            claimed_identity = file_identity(os.fstat(fd))
+            log_path = Path(log["path"]) / f"f05-{args.approval_id}"
+
+            def validate(tail, expected_identity):
+                with b.private_root(log_path, read_only=True) as (checked, _):
+                    b.require(os.path.samestat(os.fstat(run_log), os.fstat(checked)), "run log replaced")
+                    snapshots = {name: snapshot_file(checked, name, cap) for name, cap in b.SLOTS.items()}
+                raw, identity = snapshots.pop(RESULT)
+                b.require(raw == result + tail and identity == expected_identity
+                          and identity[:4] == result_identity[:4]
+                          and snapshots["consumed.json"] == (consumed, consumed_identity),
+                          "closure result or consumption changed")
+                documents = {name: raw for name, (raw, _) in snapshots.items()} | {RESULT: result}
+                receipt = closure_identity(consumed, args, log, observer(args))
+                proposal, cutoff = closure_evidence(
+                    documents, receipt, args, outer_exit=args.outer_exit, observed=observed)
+                b.require(r02.boot() < cutoff, "closure evidence validation late")
+                return proposal, cutoff, snapshots
+
+            initial = validate(claim, claimed_identity)
+            proposal, cutoff, _ = initial
+            verdict = accept_closure(proposal, cutoff)
+            b.require(validate(claim, claimed_identity) == initial, "evidence changed during confirmation")
+            b.require(r02.boot() < cutoff, "closure acceptance late")
+            append_receipt(fd, verdict, len(result) + len(claim))
+            b.require(validate(claim + verdict, file_identity(os.fstat(fd))) == initial,
+                      "closure readback or evidence changed")
+            b.require(r02.boot() < cutoff, "closure receipt sync late")
+        finally:
+            os.close(fd)
+    finally:
+        os.close(run_log)
+
+
+def main(argv=None):
+    observed = r02.boot()
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    peek = commands.add_parser("inspect")
+    run = commands.add_parser("run")
+    closure = commands.add_parser("close")
+    for cmd in (peek, run, closure):
+        cmd.add_argument("--original", required=True, type=Path)
+        cmd.add_argument("--session", required=True)
+        cmd.add_argument("--preflight", required=True, type=Path)
+    closure.add_argument("--outer-exit", required=True, type=int)
+    closure.add_argument("--result-fd", required=True, type=int)
+    for cmd in (run, closure):
+        cmd.add_argument("--approval-id", required=True)
+        cmd.add_argument("--approval-sha256", required=True)
+        cmd.add_argument("--log-root", required=True, type=Path)
+    args = parser.parse_args(argv)
+    os.umask(0o077)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    for kind, requested in ((resource.RLIMIT_AS, b.PROFILE["host_process_va_bytes"]),
+                            (resource.RLIMIT_CPU, b.PROFILE["host_process_cpu_seconds"])):
+        soft, hard = resource.getrlimit(kind)
+        cap = min([requested, *(value for value in (soft, hard) if value != resource.RLIM_INFINITY)])
+        resource.setrlimit(kind, (cap, cap))
+    try:
+        with b.private_root(b.log_path()) as (fd, log):
+            if args.command == "inspect":
+                args.log_root = Path(log["path"])
+                print(b.canonical(inspect(args, log)).decode("ascii").strip())
+            else:
+                b.require(re.fullmatch(r"[0-9a-f]{64}", args.approval_sha256),
+                          "separate Owner digest required")
+                b.require(args.log_root == Path(log["path"]), "bound log root required")
+                if args.command == "close":
+                    close(args, fd, log, observed)
+                else:
+                    with r02.Stop() as stop, r02.signals_to(stop):
+                        operate(args, fd, log, stop)
+        return 0
+    except KeyboardInterrupt:
+        print("Supervised HOLD: interrupted", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        print(f"Supervised HOLD: {type(exc).__name__}: {exc}"[:320], file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,248 @@
+SBC-05 | Statische Lesefassung von test_closure.py | Kein Ausführungspfad.
+
+"""Targeted closure fixtures. No live start, consumption, logind or learner."""
+
+from contextlib import contextmanager, redirect_stderr
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("r05_fixture", HERE / "launcher.py")
+c = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(c)
+b = c.b
+
+
+class Closure(unittest.TestCase):
+    def setUp(self):
+        private = tempfile.TemporaryDirectory(prefix="[TESTPRÄFIX]-", dir=os.environ["R05_FIXTURES"])
+        self.addCleanup(private.cleanup)
+        self.parent = Path(private.name)
+        self.run_id = "[TESTZULASSUNG]"
+        self.slot = self.parent / f"f05-{self.run_id}"
+        self.slot.mkdir(mode=0o700)
+        self.log = {"path": str(self.parent)}
+        self.host = {"boot": c.r02.boot_id(), "uid": os.getuid(), "session": "[TESTSITZUNG]",
+                     "machine": b.sha(Path("[SYSTEMIDENTITÄT]").read_bytes())}
+        host_net = self.host | {"net_namespace": c.net_namespace()}
+        technical = {"host": host_net, "operator": "test-operator",
+                     "stop_terminal": {"host": host_net, "tty": "[TESTTERMINAL]"}}
+        binding = c.source_extension() | {"host": self.host, "log": self.log,
+                                          "technical_evidence": technical}
+        approval = {"run_id": self.run_id, "binding": binding,
+                    "owner_confirmation": c.owner_confirmation(binding)}
+        self.approval_sha = b.sha(b.canonical(approval))
+        consumed = {"approval": approval, "approval_sha256": self.approval_sha, "t0": 100.0}
+        output = b.canonical({"nonce": "test-f04"})
+        self.result = c.s.Capture(
+            waited=101, closed=102, exitcode=0, empty=True, eof={"stdout", "stderr"},
+            data={"stdout": output, "stderr": b""}).record(c.s.Lease(100))
+        self.result.update(status="AUDITED", closure_error=None, f04_nonce="test-f04",
+                           console_sha256={"stdout": b.sha(output), "stderr": b.sha(b"")})
+        for name, raw in {"consumed.json": b.canonical(consumed), "f04.jsonl": output,
+                          "f04.stderr": b"", "f04.exit": b"0\n", c.RESULT: b.canonical(self.result)}.items():
+            path = self.slot / name
+            path.touch(mode=0o600)
+            path.write_bytes(raw)
+        self.observed = 103.0
+        self.reply = lambda proposal, _: (proposal, b.sha(proposal))
+
+    @contextmanager
+    def private_root(self, path):
+        self.assertEqual(path, self.parent)
+        fd = os.open(path, b.DIR)
+        try:
+            yield fd, self.log
+        finally:
+            os.close(fd)
+
+    def command(self, exitcode=0, session="[TESTSITZUNG]", approval_sha=None):
+        with patch.object(b, "private_root", self.private_root), \
+                patch.object(b, "log_path", return_value=self.parent), \
+                patch.object(b, "identifier", side_effect=lambda value: self.assertEqual(value, self.run_id)), \
+                patch.object(c.resource, "setrlimit"), patch.object(c.os, "umask"), \
+                patch.object(c.r02, "boot", return_value=self.observed), \
+                patch.object(c, "confirm_operator", side_effect=self.reply), \
+                patch.object(c.r02, "finish", side_effect=AssertionError("unexpected workload")), \
+                patch.dict(os.environ, XDG_SESSION_ID="[TESTSITZUNG]", clear=False), \
+                redirect_stderr(io.StringIO()):
+            return c.main(["close", "--session", session, "--outer-exit", str(exitcode),
+                           "--approval-id", self.run_id, "--approval-sha256",
+                           approval_sha or self.approval_sha])
+
+    def result_with(self, **fields):
+        (self.slot / c.RESULT).write_bytes(b.canonical(self.result | fields))
+
+    def lines(self):
+        return (self.slot / c.RESULT).read_bytes().splitlines(keepends=True)
+
+    def assert_hold(self, **kwargs):
+        self.assertEqual(self.command(**kwargs), 2)
+        self.assertNotIn(b'"acceptance":"VERIFIED"', b"".join(self.lines()))
+
+    def changed_confirmation(self, **fields):
+        def respond(proposal, _):
+            raw = b.canonical(json.loads(proposal) | fields)
+            return raw, b.sha(raw)
+        self.reply = respond
+
+    def test_valid_dispatch_calls_accept_closure(self):
+        originals = {name: b.sha((self.slot / name).read_bytes()) for name in b.SLOTS}
+        with patch.object(c, "accept_closure", wraps=c.accept_closure) as acceptance:
+            self.assertEqual(self.command(), 0)
+            acceptance.assert_called_once()
+        technical, claim, final = self.lines()
+        self.assertEqual(b.sha(technical), originals[c.RESULT])
+        self.assertEqual(claim, c.CLAIM)
+        verdict = json.loads(final)
+        self.assertEqual(verdict["acceptance"], "VERIFIED")
+        self.assertEqual(verdict["operator"]["closure_sha256"], originals)
+        self.assertEqual(verdict["operator"]["outer_exit"], 0)
+        self.assertEqual(verdict["operator_sha256"], b.sha(b.canonical(verdict["operator"])))
+        self.assertEqual({path.name for path in self.slot.iterdir()}, set(b.SLOTS))
+        self.assertLessEqual(len(technical + claim + final), b.SLOTS[c.RESULT])
+
+    def test_exit_zero_without_confirmation(self):
+        self.reply = lambda proposal, _: (b"", b.sha(b""))
+        self.assert_hold()
+        self.reply = lambda proposal, _: (proposal, b.sha(proposal))
+        self.assert_hold()
+
+    def test_exit_zero_prior_hold(self):
+        self.changed_confirmation(prior_hold=True)
+        self.assert_hold()
+        self.assertEqual(self.lines()[1:], [c.CLAIM])
+
+    def test_nonzero_outer_exit(self):
+        self.reply = lambda *_: self.fail("must not ask operator after nonzero exit")
+        self.assert_hold(exitcode=2)
+
+    def test_missing_wait(self):
+        self.result_with(waited=None)
+        self.assert_hold()
+
+    def test_missing_stdout_eof(self):
+        self.result_with(eof=["stderr"])
+        self.assert_hold()
+
+    def test_missing_stderr_eof(self):
+        self.result_with(eof=["stdout"])
+        self.assert_hold()
+
+    def test_missing_reaping(self):
+        self.result_with(reaped=False)
+        self.assert_hold()
+
+    def test_incomplete_cleanup(self):
+        self.result_with(cleanup_confirmed=False, empty=False)
+        self.assert_hold()
+
+    def test_failed_audit(self):
+        self.result_with(status="HOLD", closure_error="synthetic audit failure")
+        self.assert_hold()
+
+    def test_missing_evidence(self):
+        (self.slot / "f04.exit").unlink()
+        self.assert_hold()
+
+    def test_manipulated_evidence(self):
+        (self.slot / "f04.jsonl").write_bytes(b.canonical({"nonce": "test-fake"}))
+        self.assert_hold()
+
+    def test_manipulated_evidence_confirmation(self):
+        self.changed_confirmation(closure_sha256={})
+        self.assert_hold()
+
+    def test_foreign_session(self):
+        self.assert_hold(session="test-other-seat")
+
+    def test_foreign_approval(self):
+        before = self.lines()
+        self.assert_hold(approval_sha="a" * 64)
+        self.assertEqual(self.lines(), before)
+
+    def test_duplicate_acceptance(self):
+        self.assertEqual(self.command(), 0)
+        before = self.lines()
+        self.assertEqual(self.command(), 2)
+        self.assertEqual(self.lines(), before)
+
+    def test_existing_receipt(self):
+        with (self.slot / c.RESULT).open("ab") as result:
+            result.write(b'{"acceptance":"partial')
+        before = self.lines()
+        self.assert_hold()
+        self.assertEqual(self.lines(), before)
+
+    def test_deadline(self):
+        self.observed = 280.0
+        self.assert_hold()
+
+    def test_late_acceptance(self):
+        def confirm(proposal, _):
+            c.r02.boot.return_value = 280.0
+            return proposal, b.sha(proposal)
+        self.reply = confirm
+        self.assert_hold()
+
+    def test_interruption_preserves_hold(self):
+        def interrupt(*_):
+            raise KeyboardInterrupt
+        self.reply = interrupt
+        self.assert_hold()
+        self.assertEqual(self.lines()[1:], [c.CLAIM])
+        self.reply = lambda proposal, _: (proposal, b.sha(proposal))
+        self.assert_hold()
+
+    def test_terminal_requires_explicit_bound_confirmation(self):
+        proposal = b'{"fixture":true}\n'
+        reply = f"CONFIRM NO PRIOR HOLD {b.sha(proposal)}\n".encode("ascii")
+        with patch.object(c.sys.stdin, "fileno", return_value=0), \
+                patch.object(c.sys.stdout, "fileno", return_value=1), \
+                patch.object(c.os, "isatty", return_value=True), \
+                patch.object(c.os, "ttyname", return_value="[TESTTERMINAL]"), \
+                patch.object(c.os, "tcgetpgrp", return_value=os.getpgrp()), \
+                patch.object(c.termios, "tcgetattr", return_value=[0, 0, 0, c.termios.ICANON]), \
+                patch.object(c.r02, "boot", return_value=103.0), \
+                patch.object(c.select, "select", return_value=([0], [], [])), \
+                patch.object(c.os, "read", side_effect=[b"HOLD\n", reply]), patch("builtins.print"):
+            with self.assertRaises(b.Hold):
+                c.confirm_operator(proposal, 280.0)
+            self.assertEqual(c.confirm_operator(proposal, 280.0), (proposal, b.sha(proposal)))
+
+    def test_entry_gates_total_pass_on_close_and_passes_wait_status(self):
+[Operativer Aufruf entfernt]
+        self.assertEqual(source.count("[SYSTEMWERKZEUG]"), 2)
+        stub_entry = self.parent / "entry.bash"
+        stub_entry.write_text(source.replace("[SYSTEMWERKZEUG]", "fixture_python"))
+        fixture = """
+fixture_python() {
+    if [[ $5 == run ]]; then return "$TECH"; fi
+    [[ $5 == close && ${@: -2:1} == --outer-exit && ${@: -1} == "$TECH" ]] || return 99
+    builtin printf 'wait=%s\\n' "${@: -1}"
+    return "$CLOSURE"
+}
+[Operativer Aufruf entfernt]
+"""
+        for technical, close, expected in ((0, 0, 0), (0, 2, 2), (7, 2, 2)):
+            with self.subTest(technical=technical, close=close):
+                result = subprocess.run(
+                    ["[SYSTEMWERKZEUG]", "--noprofile", "--norc", "-e", "-c", fixture],
+                    env={"XDG_SESSION_ID": "[TESTSITZUNG]", "TECH": str(technical),
+                         "CLOSURE": str(close), "STUB": str(stub_entry)},
+                    capture_output=True, text=True, timeout=3, check=False)
+                self.assertEqual(result.returncode, expected, result)
+                self.assertIn(f"wait={technical}\n", result.stdout)
+                self.assertEqual("PASS:" in result.stdout, expected == 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

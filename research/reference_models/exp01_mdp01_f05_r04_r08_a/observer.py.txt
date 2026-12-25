@@ -1,0 +1,118 @@
+SBC-05 | Statische Lesefassung von observer.py | Kein Ausführungspfad.
+
+"""One-shot synthetic parent. No admission interface or operational publisher."""
+import json
+import os
+import pty
+import select
+import signal
+from unittest.mock import patch
+
+
+def snapshot(f, c):
+    with f.private_root(f.slot) as (fd, _):
+        slots = {name: c.snapshot_file(fd, name, cap) for name, cap in c.b.SLOTS.items()}
+    with patch.object(c.b, "private_root", f.private_root):
+        inventory = c.audit_inventory(f.binding, json.loads(slots["f04.jsonl"][0]),
+                                      json.loads(slots["consumed.json"][0])["t0"] + 180)
+    return slots, inventory
+
+
+class Attempt:
+    def __init__(self):
+        self.used = False
+        self.decision = "HOLD"
+        self.waited = None
+        self.record = None
+        self.output = b""
+
+    def observe(self, fixture):
+        if self.used:
+            raise RuntimeError("spent")
+        self.used = True
+        f, c = fixture.f, fixture.controller
+        if f.slot.exists():
+            return
+        pid, master = pty.fork()
+        if pid == 0:
+            try:
+                os.execve(fixture.entry_argv[0], fixture.entry_argv, fixture.environment("valid"))
+            finally:
+                os._exit(125)
+        try:
+            self._terminal(master, f, c)
+            self.waited = os.waitpid(pid, 0)
+            observed = c.r02.boot()
+            child, status = self.waited
+            if child != pid or not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
+                return
+            if not self.output.endswith(b"VERIFIED intermediate\r\n"):
+                return
+            self._bind(f, c, pid, observed)
+        finally:
+            os.close(master)
+            if self.waited is None:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except ChildProcessError:
+                    pass
+                try:
+                    os.waitpid(pid, 0)
+                except ChildProcessError:
+                    pass
+
+    def _terminal(self, master, f, c):
+        deadline = c.r02.boot() + 5
+        self.challenge = None
+        while c.r02.boot() < deadline:
+            if not select.select([master], [], [], max(0, deadline - c.r02.boot()))[0]:
+                raise TimeoutError
+            try:
+                raw = os.read(master, 4096)
+            except OSError as exc:
+                if exc.errno == 5:
+                    return
+                raise
+            if not raw:
+                return
+            self.output += raw
+            c.b.require(len(self.output) <= 12288, "output limit")
+            if self.challenge is None:
+                for line in self.output.split(b"\r\n")[:-1]:
+                    if line.startswith(b"CONFIRM NO PRIOR HOLD "):
+                        self.before = snapshot(f, c)
+                        self.challenge = line.split()[-1].decode("ascii")
+                        reply = line + b"\n"
+                        c.b.require(os.write(master, reply) == len(reply), "short reply")
+                        break
+
+    def _bind(self, f, c, pid, observed):
+        initial, anchor = self.before
+        start = json.loads(initial["consumed.json"][0])["t0"]
+        c.b.require(start <= observed < c.r02.Lease(start).total, "late wait")
+        slots, inventory = snapshot(f, c)
+        raw, identity = slots[c.RESULT]
+        prefix, verdict = raw[:-1].rsplit(b"\n", 1)
+        marker = json.loads(verdict)
+        proposal = marker["operator"]
+        cutoff = proposal["cutoff"]
+        c.b.require(inventory == anchor == proposal["audit_inventory_sha256"]
+                    and initial[c.RESULT][0] == prefix + b"\n"
+                    and identity[:4] == initial[c.RESULT][1][:4]
+                    and all(slots[k] == initial[k] for k in slots if k != c.RESULT)
+                    and marker["acceptance"] == "VERIFIED"
+                    and marker["operator_sha256"] == self.challenge == c.b.sha(c.b.canonical(proposal))
+                    and proposal["run_id"] == f.argv.approval_id
+                    and proposal["approval_sha256"] == f.argv.approval_sha256
+                    and proposal["boot"] == c.r02.boot_id()
+                    and proposal["observer"]["pid"] == pid
+                    and proposal["prior_hold"] is False
+                    and type(proposal["outer_exit"]) is int and proposal["outer_exit"] == 0
+                    and proposal["t0"] <= observed <= c.r02.boot() < cutoff,
+                    "inconsistent observation")
+        self.record = c.b.canonical(dict(instance=proposal["observer"], boot=proposal["boot"],
+            run=proposal["run_id"], approval=f.argv.approval_sha256, evidence=self.challenge,
+            verified=c.b.sha(raw), waited_at=observed, status=self.waited[1], cutoff=cutoff))
+        # No stable persistent set and observation slot proved. Remain HOLD.

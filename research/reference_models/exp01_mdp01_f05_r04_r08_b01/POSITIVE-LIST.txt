@@ -1,0 +1,7 @@
+research/reference_models/exp01_mdp01_f05_r04_r08_b01/POSITIVE-LIST.txt
+research/reference_models/exp01_mdp01_f05_r04_r08_b01/README.md
+research/reference_models/exp01_mdp01_f05_r04_r08_b01/SHA256SUMS
+research/reference_models/exp01_mdp01_f05_r04_r08_b01/adapter.py.txt
+research/reference_models/exp01_mdp01_f05_r04_r08_b01/contract.py.txt
+research/reference_models/exp01_mdp01_f05_r04_r08_b01/synthetic.py.txt
+research/reference_models/exp01_mdp01_f05_r04_r08_b01/test_domain.py.txt

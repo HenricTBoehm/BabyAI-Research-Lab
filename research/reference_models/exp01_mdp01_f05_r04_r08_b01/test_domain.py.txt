@@ -1,0 +1,292 @@
+SBC-05 | Statische Lesefassung von test_domain.py | Kein Ausführungspfad.
+
+"""Run only this module under isolated CPython. No real process launches."""
+import sys
+import unittest
+from dataclasses import asdict, FrozenInstanceError, replace
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from contract import (Binding, CONTROLLERS, Hold, PROFILE, Profile, Status, Task,
+                      WRITER, va_bound)
+from adapter import LinuxV2, Parent, assess
+from synthetic import Fixture
+
+
+def parent(number, previous):
+    return Parent(number, previous, CONTROLLERS, CONTROLLERS, 32, 1 << 30, 1 << 28, 200000, 100000)
+
+
+class Domain(unittest.TestCase):
+    def setUp(self):
+        self.scope = Binding("a"*64, "b"*64, "c"*64, 15, 103, "d"*64, "e"*64, 100, 200)
+        self.chain = (parent(101, 0), parent(102, 101))
+        self.config = LinuxV2.plan()
+        self.fixture = Fixture(self.scope, self.chain)
+        self.profile = asdict(PROFILE)
+
+    def wrong(self, **changes):
+        with self.assertRaises(Hold):
+            Profile.parse(self.profile | changes)
+
+    def ready(self):
+        self.fixture.prepare(True, CONTROLLERS, self.config, self.config)
+        self.fixture.probe()
+
+    def receipt(self):
+        self.ready()
+        return self.fixture.simulate()
+
+    def reject(self, receipt):
+        self.assertIs(assess(self.scope, receipt, 150, self.chain), Status.HOLD)
+
+    def change_frame(self, phase="exchange", **changes):
+        receipt = self.receipt()
+        frames = list(receipt.frames)
+        index = next(i for i, frame in enumerate(frames) if frame.phase == phase)
+        frames[index] = replace(frames[index], **changes)
+        self.reject(replace(receipt, frames=tuple(frames)))
+
+    def test_01_profile(self):
+        self.assertEqual(Profile.parse(self.profile), PROFILE)
+        self.assertEqual(self.config, (("pids.max", "8"), ("memory.max", "402653184"),
+                                      ("memory.swap.max", "0"), ("cpu.max", "100000 100000")))
+        with self.assertRaises(FrozenInstanceError):
+            PROFILE.tasks = 9
+
+    def test_02_schema(self):
+        self.wrong(rss=384)
+        for key in self.profile:
+            with self.assertRaises(Hold):
+                Profile.parse({k: v for k, v in self.profile.items() if k != key})
+
+    def test_03_bool(self):
+        for key in self.profile:
+            with self.subTest(key=key):
+                self.wrong(**{key: False})
+        self.wrong(tasks=8.0)
+
+    def test_04_units(self):
+        self.wrong(group_bytes="384MiB")
+        self.wrong(group_bytes=384000000)
+
+    def test_05_tasks(self):
+        self.wrong(tasks=9)
+
+    def test_06_group(self):
+        self.wrong(group_bytes=402653185)
+        self.change_frame(charged_bytes=402653185)
+
+    def test_07_swap(self):
+        self.wrong(swap_bytes=1)
+        self.change_frame(swap_bytes=1)
+
+    def test_08_cpu(self):
+        self.wrong(quota_us=100001)
+        self.wrong(period_us=0)
+
+    def test_09_as(self):
+        self.wrong(host_as_bytes=268435457)
+        self.wrong(sandbox_as_bytes=134217729)
+
+    def test_10_sum(self):
+        self.wrong(total_as_bytes=2147483649)
+        self.change_frame(inherited=False)
+        with self.assertRaises(Hold):
+            va_bound((), None, True)
+
+    def test_11_eight(self):
+        receipt = self.receipt()
+        peak = max(receipt.frames, key=lambda x: x.task_count)
+        self.assertEqual(peak.task_count, 8)
+        self.assertEqual(va_bound(peak.tasks, 8, True), 2 << 30)
+        self.assertEqual(sum(f.phase == "exchange" for f in receipt.frames), 16)
+
+    def test_12_ninth(self):
+        self.ready()
+        for role in (*WRITER, "ldd", "loader"):
+            self.fixture.spawn(role)
+        self.assertEqual(len(self.fixture.live), 8)
+        with self.assertRaisesRegex(Hold, "pids.max"):
+            self.fixture.spawn("stub")
+        self.assertEqual(self.fixture.sequence, 8)
+
+    def test_13_helper(self):
+        self.change_frame("loader", task_count=9)
+
+    def test_14_thread(self):
+        self.change_frame("writer", task_count=7)
+        limit = PROFILE.host_as_bytes
+        leader = Task("entry", 1, 1, 1, limit, limit)
+        thread = Task("thread", 2, 1, 2, limit, limit)
+        self.assertEqual(va_bound((leader, thread), 8, True), limit)
+        with self.assertRaises(Hold):
+            va_bound((leader, thread) + tuple(replace(thread, tid=i) for i in range(3, 10)), 8, True)
+
+    def test_15_launcher(self):
+        receipt = self.receipt()
+        self.reject(replace(receipt, frames=tuple(f for f in receipt.frames if f.phase != "launcher")))
+
+    def test_16_early(self):
+        with self.assertRaises(Hold):
+            self.fixture.spawn("observer-cleanup")
+        self.fixture.prepare(True, CONTROLLERS, self.config, self.config)
+        with self.assertRaises(Hold):
+            self.fixture.spawn("observer-cleanup")
+
+    def test_17_migration(self):
+        self.change_frame("prepare", prebound=False)
+
+    def test_18_identity(self):
+        self.change_frame(domain=replace(self.scope, inode=104))
+
+    def test_19_missing_controller(self):
+        self.reject(replace(self.receipt(), controllers=("memory", "cpu")))
+
+    def test_20_authority(self):
+        with self.assertRaises(Hold):
+            self.fixture.prepare(False, CONTROLLERS, self.config, self.config)
+        with self.assertRaises(Hold):
+            self.fixture.prepare(True, CONTROLLERS, self.config, self.config)
+
+    def test_21_forwarding(self):
+        chain = (replace(self.chain[0], forwarded=("cpu", "pids")), self.chain[1])
+        self.assertIs(assess(self.scope, replace(self.receipt(), ancestors=chain), 150, chain),
+                      Status.HOLD)
+
+    def test_22_ancestors(self):
+        receipt = self.receipt()
+        for change in (dict(memory=1), dict(pids=7), dict(quota=50000), dict(parent=999)):
+            chain = (self.chain[0], replace(self.chain[1], **change))
+            self.assertIs(assess(self.scope, replace(receipt, ancestors=chain), 150, chain), Status.HOLD)
+        self.reject(replace(receipt, effective=()))
+        self.reject(replace(receipt, ancestors=()))
+
+    def test_23_readback(self):
+        self.reject(replace(self.receipt(), readback=self.config[:-1] + (("cpu.max", "max 100000"),)))
+
+    def test_24_configuration(self):
+        with self.assertRaises(Hold):
+            self.fixture.prepare(True, CONTROLLERS, (), self.config)
+
+    def test_25_partial(self):
+        with self.assertRaises(Hold):
+            self.fixture.prepare(True, CONTROLLERS, self.config[:-1], self.config[:-1])
+        self.assertFalse(self.fixture.live)
+
+    def test_26_locked(self):
+        self.ready()
+        with self.assertRaises(Hold):
+            self.fixture.prepare(True, CONTROLLERS, self.config, self.config)
+        self.change_locked_frame()
+
+    def change_locked_frame(self):
+        receipt = self.fixture.simulate()
+        changed = replace(receipt.frames[2], sealed=False)
+        self.reject(replace(receipt, frames=receipt.frames[:2] + (changed,) + receipt.frames[3:]))
+
+    def test_27_readback_only(self):
+        self.reject(replace(self.receipt(), enforcement=()))
+
+    def test_28_stale(self):
+        receipt = self.receipt()
+        for now in (99, 200, True, 101.0):
+            self.assertIs(assess(self.scope, receipt, now, self.chain), Status.HOLD)
+        for name in ("run", "boot", "candidate", "generation", "challenge"):
+            self.reject(replace(receipt, binding=replace(self.scope, **{name: "f"*64})))
+
+    def test_29_no_promotion(self):
+        receipt = self.receipt()
+        for status in (Status.CONFIGURED, Status.QUALIFIED, True, "target"):
+            self.reject(replace(receipt, origin=status))
+            self.assertIs(LinuxV2.admit(receipt, status), Status.HOLD)
+
+    def test_30_inactive(self):
+        with self.assertRaises(PermissionError):
+            LinuxV2.apply(self.scope)
+        self.assertIs(LinuxV2.admit(True), Status.HOLD)
+
+    def test_31_end_to_end(self):
+        receipt = self.receipt()
+        self.assertIs(assess(self.scope, receipt, 150, self.chain), Status.SYNTHETIC)
+        self.assertIs(LinuxV2.admit(receipt), Status.HOLD)
+        self.assertFalse(self.fixture.live)
+        self.assertEqual(self.fixture.state, "closed")
+        with self.assertRaises(Hold):
+            self.fixture.simulate()
+
+    def test_32_empty(self):
+        receipt = self.receipt()
+        self.reject(replace(receipt, retained_empty=False))
+        self.reject(replace(receipt, frames=receipt.frames[:-1]))
+
+    def test_33_wrong_as(self):
+        receipt = self.receipt()
+        i = next(i for i, f in enumerate(receipt.frames) if f.phase == "exchange")
+        frame = receipt.frames[i]
+        for cap in (True, PROFILE.host_as_bytes, float(PROFILE.sandbox_as_bytes)):
+            bad = replace(frame.tasks[-1], hard_as=cap)
+            changed = replace(frame, tasks=frame.tasks[:-1] + (bad,))
+            self.reject(replace(receipt, frames=receipt.frames[:i] + (changed,) + receipt.frames[i+1:]))
+
+    def test_34_missing(self):
+        self.reject(None)
+        self.reject(True)
+        self.reject({"verified": True})
+        self.reject(replace(self.receipt(), authority="target"))
+
+    def test_35_escapes(self):
+        self.reject(replace(self.receipt(), enforcement=("ninth-task-denied",)))
+
+    def test_36_charges(self):
+        self.ready()
+        self.assertTrue(self.fixture.permits(8, 384 << 20, 0, 100000))
+        self.assertFalse(self.fixture.permits(8, (384 << 20) + 1, 0, 100000))
+        self.assertFalse(self.fixture.permits(8, 0, 0, 100001))
+        self.assertFalse(self.fixture.permits(1, 0, 1, 0))
+
+    def test_37_partial_timeline(self):
+        self.reject(replace(self.receipt(), frames=()))
+
+    def test_38_foreign_birth(self):
+        receipt = self.receipt()
+        frame = receipt.frames[2]
+        changed = replace(frame, tasks=(replace(frame.tasks[0], birth=99), *frame.tasks[1:]))
+        self.reject(replace(receipt, frames=receipt.frames[:2] + (changed,) + receipt.frames[3:]))
+
+    def test_39_eight_tasks_block_extra_stub(self):
+        self.ready()
+        for role in WRITER:
+            self.fixture.spawn(role)
+        with self.assertRaises(Hold):
+            self.fixture.spawn("stub")
+
+    def test_40_incomplete_limits(self):
+        self.change_frame("cleanup", readback=())
+
+    def test_42_ancestor_drift(self):
+        self.change_frame(ancestors=self.chain[:1])
+
+    def test_43_live_rebind(self):
+        self.ready()
+        self.fixture.binding = replace(self.scope, inode=104)
+        with self.assertRaises(Hold):
+            self.fixture.spawn("observer-cleanup")
+        self.assertEqual(self.fixture.state, "spent")
+
+    def test_44_unplanned_thread(self):
+        self.ready()
+        self.fixture.spawn("observer-cleanup")
+        with self.assertRaises(Hold):
+            self.fixture.spawn("thread")
+
+    def test_41_invalid_identity(self):
+        for field in ("mount", "inode", "issued_ns"):
+            with self.assertRaises(Hold):
+                replace(self.scope, **{field: True})
+        with self.assertRaises(Hold):
+            replace(self.scope, profile="0"*64)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

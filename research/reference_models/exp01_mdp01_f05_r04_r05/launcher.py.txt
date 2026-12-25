@@ -1,0 +1,360 @@
+SBC-05 | Statische Lesefassung von launcher.py | Kein Ausführungspfad.
+
+"""Supervised admission for the single pinned R02/F04 workload."""
+
+import argparse
+import fcntl
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import select
+import stat
+import sys
+import termios
+import time
+
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+R02 = HERE.with_name("exp01_mdp01_f05_r02")
+R02_SHA = "[QUELLBINDUNG ENTFERNT]"
+VERSION = "MDP01-F05-R04-R02-supervised-suspend-v0.1.0"
+PROFILE_PATH = REPO / ("research/ECA-01-EXP-01-MDP01-F05-R04-R02-"
+                       "Supervised-Suspend-Operating-Profile-v0.1.0.md")
+PROFILE_SHA = "[QUELLBINDUNG ENTFERNT]"
+FILES = ("entry.bash", "launcher.py", "test_closure.py", "README.md")
+RESULT = "r02-result.json"
+CLAIM = b'{"acceptance":"CLAIMED"}\n'
+
+
+def bootstrap_r02():
+    # Check the private bytes before putting the historical directory on sys.path.
+    def source_bytes(path):
+        if path.resolve(strict=True) != path:
+            raise RuntimeError("redirected private R02 source")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise RuntimeError("nonregular private R02 source")
+            return stream.read(2 * 1024**2 + 1)
+
+    manifest = source_bytes(R02 / "SHA256SUMS")
+    if sha256(manifest).hexdigest() != R02_SHA:
+        raise RuntimeError("private R02 manifest mismatch")
+    for line in manifest.decode("ascii").splitlines():
+        expected, path = line.split("  ", 1)
+        if sha256(source_bytes(REPO / path)).hexdigest() != expected:
+            raise RuntimeError("private R02 source mismatch")
+    for name in ("launcher", "bindings", "supervision", "inhibitor"):
+        if (name in sys.modules or os.path.lexists(R02 / f"{name}.pyc")
+                or os.path.lexists(R02 / name)):
+            raise RuntimeError("unbound private R02 import")
+    if os.path.lexists(R02 / "__pycache__"):
+        raise RuntimeError("unbound private R02 bytecode")
+
+
+bootstrap_r02()
+sys.path.insert(0, str(R02))
+try:
+    import launcher as r02
+    import supervision as s
+finally:
+    sys.path.pop(0)
+b = r02.b
+
+FINDINGS = {
+    "ac_online": True,
+    "battery_status_checked": True,
+    "lid_open_and_display_topology_checked": True,
+    "logind_idle_action_ignore": True,
+    "cinnamon_idle_ac_timeout_zero": True,
+    "cinnamon_idle_battery_timeout_zero": True,
+    "regular_manual_paths_checked_within_evidenced_scope": True,
+    "lid_fallback_can_ignore_sleep_block": True,
+    "suspend_target_mask_only_for_evidenced_path": True,
+    "local_offline_preflight_passed": True,
+    "local_stop_terminal_match_passed": True,
+}
+ASSURANCES = {
+    "local_supervision_and_stop": True,
+    "stable_power": True,
+    "no_privileged_or_direct_sleep_bypass": True,
+    "original_checkout_and_toolchain_held_unchanged": True,
+    "lid_open_and_display_topology_unchanged": True,
+    "idle_power_policy_and_mask_unchanged": True,
+    "no_manual_sleep": True,
+    "host_offline_until_full_closure": True,
+    "automatic_and_independent_reconnect_excluded": True,
+    "stop_hold_on_loss_or_uncertainty": True,
+    "bound_invocation_only_no_retry_or_resume": True,
+    "preserve_consumption_and_disclose_gaps": True,
+}
+RISKS = ["R1", "R2", "R3", "R4", "R5", "R6", "R7"]
+
+
+def source_extension():
+    raw = b.file_bytes(HERE / "SHA256SUMS")
+    entries = b.entries(raw, len(FILES))
+    b.require(entries.keys() == {HERE.relative_to(REPO) / name for name in FILES},
+              "incomplete supervised source manifest")
+    for path, digest in entries.items():
+        b.require(b.sha(b.file_bytes(REPO / path)) == digest, "supervised source mismatch")
+    b.require(b.sha(b.file_bytes(PROFILE_PATH)) == PROFILE_SHA, "operating profile mismatch")
+    return {"contract_version": VERSION, "candidate_manifest_sha256": b.sha(raw),
+            "operating_profile_sha256": PROFILE_SHA}
+
+
+def private_document(path):
+    with b.private_root(path.parent, read_only=True) as (fd, _):
+        return b.read_private(fd, path.name, b.APPROVAL_MAX, mode=0o400)
+
+
+def net_namespace():
+    status = os.stat("[NAMESPACE]")
+    return f"{status.st_dev}:{status.st_ino}"
+
+
+def check_window(window):
+    start, end = window["start_boottime_ns"], window["end_boottime_ns"]
+    now = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+    b.require(type(start) is int and type(end) is int
+              and 0 < start <= end <= now
+              and now - start < b.PROFILE["preflight_seconds"] * 10**9,
+              "foreign, future or stale preflight window")
+
+
+def technical_evidence(raw, host):
+    value = json.loads(raw)
+    window = {key: value["window"][key] for key in ("start_boottime_ns", "end_boottime_ns")}
+    check_window(window)
+    operator, tty = value["operator"], value["stop_terminal"]["tty"]
+    b.require(isinstance(operator, str) and 0 < len(operator) <= 64
+              and operator.isprintable() and operator == operator.strip()
+              and isinstance(tty, str) and re.fullmatch(r"/dev/(pts/[0-9]{1,10}|tty[0-9]{1,10})", tty),
+              "unbound operator or local stop terminal")
+    identity = host | {"net_namespace": net_namespace()}
+    expected = {"window": window, "host": identity, "operator": operator,
+                "stop_terminal": {"tty": tty, "host": identity}, "findings": FINDINGS}
+    b.require(b.canonical(expected) == raw, "foreign or incomplete preflight protocol")
+    return expected | {"preflight_sha256": b.sha(raw)}
+
+
+def inspect(args, log):
+    extension = source_extension()
+    binding = r02.inspect(args.original, args.session, log)
+    b.require(binding["source"]["r02_manifest"] == R02_SHA, "private R02 manifest mismatch")
+    return binding | extension | {
+        "operator_entry": ["source", str(HERE / "entry.bash"), str(args.original),
+                           args.session, str(args.preflight)],
+        "technical_evidence": technical_evidence(private_document(args.preflight), binding["host"])}
+
+
+def owner_confirmation(binding):
+    evidence = binding["technical_evidence"]
+    return {"operating_assurances": ASSURANCES | {
+                "operator": evidence["operator"], "stop_terminal": evidence["stop_terminal"]},
+            "accepted_residual_risks": RISKS}
+
+
+def operate(args, directory, log, stop):
+    preflight_t0 = r02.boot()
+    b.require(args.operator_entry == HERE / "entry.bash"
+              and args.session == os.environ.get("XDG_SESSION_ID"), "bound operator entry required")
+    b.identifier(args.approval_id)
+    approval_file = b.read_private(directory, f"owner-{args.approval_id}.json", b.APPROVAL_MAX,
+                                   mode=0o400)
+    b.require(b.sha(approval_file) == args.approval_sha256, "Owner approval digest mismatch")
+    binding = inspect(args, log)
+    expected = {"run_id": args.approval_id, "binding": binding,
+                "owner_confirmation": owner_confirmation(binding)}
+    b.read_approval(directory, args.approval_id, args.approval_sha256, expected)
+    r02.require_offline()
+    with r02.Logind() as logind, logind.inhibit(stop.name) as effective:
+        runtime = r02.RuntimeCheck(effective)
+        runtime.check(force=True)
+        with b.private_root(b.log_path()) as (_, current_log), \
+                b.private_root(binding["evidence"]["path"]) as (_, current_evidence):
+            b.require(current_log == log and current_evidence == binding["evidence"],
+                      "bound evidence/log roots changed before consumption")
+        check_window(binding["technical_evidence"]["window"])
+        b.require(stop.receive() is None and r02.boot() < preflight_t0 + b.PROFILE["preflight_seconds"],
+                  "preflight stopped or late")
+        lease = r02.Lease(r02.boot())
+        receipt = {"approval_sha256": args.approval_sha256, "approval": expected,
+                   "stop_socket": stop.name, "t0": lease.start}
+        b.require(len(b.canonical(receipt)) <= b.APPROVAL_MAX, "consumption receipt too large")
+        with b.consume(directory, args.approval_id, receipt) as run_log:
+            r02.finish(args, log, run_log, stop, runtime, lease, binding)
+
+
+def closure_identity(documents, args, log):
+    receipt = json.loads(documents["consumed.json"])
+    approval = receipt["approval"]
+    binding = approval["binding"]
+    b.require(approval["run_id"] == args.approval_id
+              and b.sha(b.canonical(approval)) == receipt["approval_sha256"] == args.approval_sha256
+              and all(binding.get(key) == value for key, value in source_extension().items())
+              and binding["log"] == log, "foreign consumption or closure source")
+    return receipt
+
+
+def accept_closure(documents, receipt, args, *, outer_exit, observed):
+    """Evaluate the bound technical and independently observed operator closure."""
+    b.require(type(outer_exit) is int and outer_exit == 0, "outer process HOLD or missing exit")
+    approval = receipt["approval"]
+    binding = approval["binding"]
+    host = {"boot": r02.boot_id(), "machine": b.sha(Path("[SYSTEMIDENTITÄT]").read_bytes()),
+            "uid": os.getuid(), "session": args.session}
+    evidence = binding["technical_evidence"]
+    b.require(binding["host"] == host and args.session == os.environ.get("XDG_SESSION_ID")
+              and evidence["host"] == host | {"net_namespace": net_namespace()}
+              and evidence["stop_terminal"]["host"] == evidence["host"], "foreign closure session")
+    result = json.loads(documents[RESULT])
+    stdout, stderr = documents["f04.jsonl"], documents["f04.stderr"]
+    b.require(result["status"] == "AUDITED" and result["closure_error"] is None
+              and result["reason"] is None and result["cleanup_confirmed"] is True
+              and result["reaped"] is True and result["empty"] is True
+              and result["eof"] == ["stderr", "stdout"] and result["exitcode"] == 0
+              and result["overflow"] == [] and result["trigger"] is None
+              and result["requested"] is None and result["signal"] is None
+              and result["t0"] == receipt["t0"]
+              and result["cutoff"] == receipt["t0"] + b.PROFILE["total_seconds"]
+              and type(result["waited"]) in (int, float) and type(result["closed"]) in (int, float)
+              and receipt["t0"] <= result["waited"] <= result["closed"] <= observed < result["cutoff"]
+              and result["bytes"] == {"stdout": len(stdout), "stderr": 0}
+              and result["console_sha256"] == {"stdout": b.sha(stdout), "stderr": b.sha(stderr)}
+              and documents["f04.exit"] == b"0\n" and not stderr
+              and result["f04_nonce"] == json.loads(stdout)["nonce"], "unaccepted technical closure")
+    expected = {"run_id": approval["run_id"], "boot": binding["host"]["boot"],
+                 "operator": evidence["operator"], "stop_terminal": evidence["stop_terminal"],
+                 "closure_sha256": {name: b.sha(raw) for name, raw in documents.items()},
+                 "approval_sha256": receipt["approval_sha256"], "outer_exit": outer_exit,
+                 "outer_observed_by_boottime": observed, "prior_hold": False,
+                 "assurances_met_without_gap_until_full_closure": True}
+    operator_raw, digest = confirm_operator(b.canonical(expected), result["cutoff"])
+    b.require(b.sha(operator_raw) == digest and b.canonical(expected) == operator_raw,
+               "missing or unaccepted operator closure confirmation")
+    return {"acceptance": "VERIFIED", "operator_sha256": digest, "operator": json.loads(operator_raw)}
+
+
+def confirm_operator(proposal, cutoff):
+    source, sink = sys.stdin.fileno(), sys.stdout.fileno()
+    b.require(os.isatty(source) and os.isatty(sink) and os.ttyname(source) == os.ttyname(sink)
+              and os.tcgetpgrp(source) == os.getpgrp()
+              and termios.tcgetattr(source)[3] & termios.ICANON,
+              "bound local operator terminal required")
+    digest = b.sha(proposal)
+    reply = f"CONFIRM NO PRIOR HOLD {digest}\n".encode("ascii")
+    print("Private Abschlussvorlage:\n" + proposal.decode("ascii")
+          + "Nur bei selbst beobachtetem Exit, geprüften Bindungen, lückenloser Einhaltung "
+          "und ohne vorherigen HOLD diese Zeile bestätigen; sonst HOLD:\n"
+          + reply.decode("ascii"), end="", flush=True)
+    remaining = cutoff - r02.boot()
+    b.require(remaining > 0 and select.select([source], [], [], remaining)[0],
+              "operator confirmation missing or late")
+    b.require(os.read(source, len(reply) + 1) == reply and r02.boot() < cutoff,
+              "operator did not confirm without prior HOLD")
+    return proposal, digest
+
+
+def append_receipt(fd, raw, size):
+    b.require(size + len(raw) <= b.SLOTS[RESULT], "closure exceeds existing result slot")
+    b.require(os.write(fd, raw) == len(raw), "incomplete closure receipt")
+    os.fsync(fd)
+
+
+def close(args, directory, log, observed):
+    """Claim the one decision in the existing result slot; incomplete claims mean HOLD."""
+    b.identifier(args.approval_id)
+    # Keep the existing consume lock ordering and never decide during consumption.
+    # main() owns this parent descriptor up to the end of the command.
+    fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    run_log = os.open(f"f05-{args.approval_id}", b.DIR, dir_fd=directory)
+    try:
+        b.owned_directory(run_log, private=True)
+        b.require(b.mount_id(run_log) == b.mount_id(directory), "foreign run mount")
+        fcntl.flock(run_log, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        documents = {"consumed.json": b.read_private(run_log, "consumed.json", b.APPROVAL_MAX)}
+        receipt = closure_identity(documents, args, log)
+        result = b.read_private(run_log, RESULT, b.SLOTS[RESULT])
+        b.require(result.count(b"\n") == 1 and result.endswith(b"\n"),
+                  "existing or interrupted closure receipt")
+        flags = os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        fd = os.open(RESULT, flags, dir_fd=run_log)
+        try:
+            info = os.fstat(fd)
+            b.require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                      and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o600
+                      and b.mount_id(fd) == b.mount_id(run_log) and info.st_size == len(result)
+                      and os.path.samestat(info, os.stat(RESULT, dir_fd=run_log, follow_symlinks=False))
+                      and b.read_private(run_log, RESULT, b.SLOTS[RESULT]) == result,
+                      "closure result slot changed")
+            append_receipt(fd, CLAIM, len(result))
+            documents[RESULT] = result
+            for name in b.SLOTS.keys() - documents.keys():
+                documents[name] = b.read_private(run_log, name, b.SLOTS[name])
+            verdict = b.canonical(accept_closure(
+                documents, receipt, args, outer_exit=args.outer_exit, observed=observed))
+            cutoff = receipt["t0"] + b.PROFILE["total_seconds"]
+            b.require(r02.boot() < cutoff, "closure acceptance late")
+            append_receipt(fd, verdict, len(result) + len(CLAIM))
+            b.require(b.read_private(run_log, RESULT, b.SLOTS[RESULT]) == result + CLAIM + verdict,
+                      "closure receipt readback mismatch")
+            b.require(r02.boot() < cutoff, "closure receipt sync late")
+        finally:
+            os.close(fd)
+    finally:
+        os.close(run_log)
+
+
+def main(argv=None):
+    observed = r02.boot()
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    peek = commands.add_parser("inspect")
+    run = commands.add_parser("run")
+    closure = commands.add_parser("close")
+    for cmd in (peek, run):
+        cmd.add_argument("--original", required=True, type=Path)
+        cmd.add_argument("--session", required=True)
+        cmd.add_argument("--preflight", required=True, type=Path)
+    run.add_argument("--operator-entry", required=True, type=Path)
+    closure.add_argument("--session", required=True)
+    closure.add_argument("--outer-exit", required=True, type=int)
+    for cmd in (run, closure):
+        cmd.add_argument("--approval-id", required=True)
+        cmd.add_argument("--approval-sha256", required=True)
+    args = parser.parse_args(argv)
+    os.umask(0o077)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    for kind, requested in ((resource.RLIMIT_AS, b.PROFILE["host_process_va_bytes"]),
+                            (resource.RLIMIT_CPU, b.PROFILE["host_process_cpu_seconds"])):
+        soft, hard = resource.getrlimit(kind)
+        cap = min([requested, *(value for value in (soft, hard) if value != resource.RLIM_INFINITY)])
+        resource.setrlimit(kind, (cap, cap))
+    try:
+        with b.private_root(b.log_path()) as (fd, log):
+            if args.command == "inspect":
+                print(b.canonical(inspect(args, log)).decode("ascii").strip())
+            else:
+                b.require(re.fullmatch(r"[0-9a-f]{64}", args.approval_sha256),
+                          "separate Owner digest required")
+                if args.command == "close":
+                    close(args, fd, log, observed)
+                else:
+                    with r02.Stop() as stop, r02.signals_to(stop):
+                        operate(args, fd, log, stop)
+        return 0
+    except KeyboardInterrupt:
+        print("Supervised HOLD: interrupted", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        print(f"Supervised HOLD: {type(exc).__name__}: {exc}"[:320], file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

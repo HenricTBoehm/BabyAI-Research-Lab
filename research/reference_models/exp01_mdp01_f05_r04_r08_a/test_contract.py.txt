@@ -1,0 +1,163 @@
+SBC-05 | Statische Lesefassung von test_contract.py | Kein Ausführungspfad.
+
+"""Only the private R06 synthetic driver can be launched here."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, file)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+model = load("model", HERE / "observer.py")
+r = load("fixture", HERE.parent / "exp01_mdp01_f05_r04_r06/test_closure.py")
+c = r.c
+
+
+class Contract(unittest.TestCase):
+    environment = r.Operational.environment
+    controller = c
+
+    def setUp(self):
+        r.Operational.setUp(self)
+        self.attempt = model.Attempt()
+        self.entry_file = self.f.root / "entry.bash"
+        old = self.entry_file.read_text()
+        self.entry_file.write_text(old.replace("PASS: gebundener Gesamtabschluss einmal angenommen",
+                                               "VERIFIED intermediate"))
+        self.exit_file = self.f.slot / "f04.exit"
+
+    def inject(self, action):
+        self.entry_file.write_text(self.entry_file.read_text().replace(
+            "'VERIFIED intermediate'", "'VERIFIED intermediate'\n    " + action))
+
+    def observe(self):
+        with patch.dict(os.environ, {"XDG_SESSION_ID": r.SESSION}):
+            self.attempt.observe(self)
+        self.assertEqual(self.attempt.decision, "HOLD")
+
+    def rejected(self):
+        with self.assertRaises((OSError, c.b.Hold, ValueError)):
+            self.observe()
+        self.assertEqual(self.attempt.waited[1], 0)
+        self.assertIsNone(self.attempt.record)
+        self.assertEqual(self.attempt.decision, "HOLD")
+
+    def test_wait_contract(self):
+        self.observe()
+        record = json.loads(self.attempt.record)
+        self.assertEqual(record["status"], 0)
+        self.assertEqual(record["instance"]["pid"], self.attempt.waited[0])
+        self.assertLess(record["waited_at"], record["cutoff"])
+        self.assertNotIn(b"PASS:", self.attempt.output)
+
+    def test_loss_after_close(self):
+        self.inject('[SYSTEMWERKZEUG] -- "$4/f05-$5/f04.exit"')
+        self.rejected()
+        self.assertFalse(self.exit_file.exists())
+
+    def test_replacement_after_close(self):
+        self.inject('file=$4/f05-$5/f04.exit\n    [SYSTEMWERKZEUG] "$file" "$file.old"\n'
+                    '    builtin printf "0\\n" > "$file"')
+        self.rejected()
+        self.assertEqual(self.exit_file.read_bytes(), b"0\n")
+
+    def test_visible_then_signal(self):
+        self.inject("kill -KILL $$")
+        self.observe()
+        self.assertIn(b"VERIFIED intermediate", self.attempt.output)
+        self.assertTrue(os.WIFSIGNALED(self.attempt.waited[1]))
+        self.assertIsNone(self.attempt.record)
+
+    def test_failed_output(self):
+        self.entry_file.write_text(self.entry_file.read_text().replace(
+            "'VERIFIED intermediate'", "'VERIFIED intermediate' >&-"))
+        self.observe()
+        self.assertNotEqual(self.attempt.waited[1], 0)
+        self.assertIn(b'"VERIFIED"', (self.f.slot / c.RESULT).read_bytes())
+        self.assertIsNone(self.attempt.record)
+
+    def test_missing_wait(self):
+        wait = os.waitpid
+
+        def lost(*args):
+            wait(*args)
+            raise ChildProcessError
+
+        with patch.object(os, "waitpid", lost), self.assertRaises(ChildProcessError):
+            self.observe()
+        self.assertIsNone(self.attempt.record)
+        with self.assertRaises(RuntimeError):
+            self.observe()
+
+    def test_interrupted_attempt(self):
+        self.inject("exit 125")
+        self.observe()
+        self.assertEqual(os.waitstatus_to_exitcode(self.attempt.waited[1]), 125)
+        self.assertIsNone(self.attempt.record)
+        with self.assertRaises(RuntimeError):
+            self.observe()
+        other = model.Attempt()
+        other.observe(self)
+        self.assertIsNone(other.waited)
+
+    def test_expired_at_wait(self):
+        clock = c.r02.boot
+
+        def delayed():
+            if self.attempt.waited is not None:
+                return json.loads(self.attempt.before[0]["consumed.json"][0])["t0"] + 180
+            return clock()
+
+        with patch.object(c.r02, "boot", delayed), self.assertRaisesRegex(c.b.Hold, "late wait"):
+            self.observe()
+        self.assertEqual(self.attempt.waited[1], 0)
+        self.assertIsNone(self.attempt.record)
+
+    def test_contradiction(self):
+        self.inject('builtin printf "1\\n" > "$4/f05-$5/f04.exit"')
+        self.rejected()
+
+    def test_readback_error(self):
+        read = model.snapshot
+        with patch.object(model, "snapshot") as check:
+            def fault(*args):
+                if check.call_count == 2:
+                    raise OSError("readback")
+                return read(*args)
+            check.side_effect = fault
+            self.rejected()
+
+    def test_sync_failure(self):
+        with patch.object(c.os, "write", return_value=2), \
+                patch.object(c.os, "fsync", side_effect=OSError("sync")), self.assertRaises(OSError):
+            c.append_receipt(1, b"ab", 0)
+
+    def test_short_write(self):
+        with patch.object(c.os, "write", return_value=1), self.assertRaises(c.b.Hold):
+            c.append_receipt(1, b"ab", 0)
+
+    def test_post_check_gap_keeps_hold(self):
+        bind = self.attempt._bind
+
+        def after(*args):
+            bind(*args)
+            self.exit_file.unlink()
+
+        with patch.object(self.attempt, "_bind", after):
+            self.observe()
+        self.assertIsNotNone(self.attempt.record)
+        self.assertFalse(self.exit_file.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

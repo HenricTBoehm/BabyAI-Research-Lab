@@ -1,0 +1,150 @@
+SBC-05 | Statische Lesefassung von contract.py | Kein Ausführungspfad.
+
+"""EXP-01-MDP01 R08-B01. Values are bytes, kernel tasks and microseconds."""
+from dataclasses import dataclass, fields
+from enum import Enum
+from hashlib import sha256
+import json
+import re
+
+
+class Hold(ValueError):
+    pass
+
+
+def require(condition, reason):
+    if not condition:
+        raise Hold(reason)
+
+
+@dataclass(frozen=True, slots=True)
+class Profile:
+    tasks: int = 8
+    group_bytes: int = 384 << 20
+    swap_bytes: int = 0
+    quota_us: int = 100_000
+    period_us: int = 100_000
+    host_as_bytes: int = 256 << 20
+    sandbox_as_bytes: int = 128 << 20
+    total_as_bytes: int = 2 << 30
+
+    def __post_init__(self):
+        for field in fields(self):
+            value = getattr(self, field.name)
+            require(type(value) is int and value == field.default, field.name)
+
+    @classmethod
+    def parse(cls, values):
+        require(type(values) is dict and all(type(k) is str for k in values)
+                and values.keys() == {f.name for f in fields(cls)}, "profile schema")
+        return cls(**values)
+
+
+PROFILE = Profile()
+CONTROLLERS = ("cpu", "memory", "pids")
+PROFILE_SHA = sha256(json.dumps(
+    {f.name: f.default for f in fields(Profile)}, sort_keys=True, separators=(",", ":")
+).encode("ascii")).hexdigest()
+
+
+class Status(Enum):
+    HOLD = "HOLD"
+    SYNTHETIC = "SYNTHETIC CONTRACT VERIFIED"
+    CONFIGURED = "TARGET CONFIGURATION VERIFIED"
+    QUALIFIED = "TARGET ENFORCEMENT QUALIFIED"
+
+
+@dataclass(frozen=True, slots=True)
+class Binding:
+    candidate: str
+    run: str
+    boot: str
+    mount: int
+    inode: int
+    generation: str
+    challenge: str
+    issued_ns: int
+    expires_ns: int
+    profile: str = PROFILE_SHA
+
+    def __post_init__(self):
+        for token in (self.candidate, self.run, self.boot, self.generation, self.challenge):
+            require(type(token) is str and re.fullmatch("[0-9a-f]{64}", token), "identity")
+        require(type(self.profile) is str and self.profile == PROFILE_SHA, "profile")
+        for value in (self.mount, self.inode, self.issued_ns, self.expires_ns):
+            require(type(value) is int and 0 < value < 2**63, "identity or time")
+        require(self.issued_ns < self.expires_ns, "empty validity interval")
+
+
+@dataclass(frozen=True, slots=True)
+class Task:
+    role: str
+    tid: int
+    tgid: int
+    birth: int
+    soft_as: int
+    hard_as: int
+
+
+SANDBOX = ("unshare-bwrap", "bootstrap", "sandbox-helper", "learner")
+BASE = ("observer-cleanup", "stop", "entry")
+WORK = BASE + ("run", "supervisor")
+WRITER = WORK + ("controller",)
+
+
+def transitions():
+    """Each tuple is a live set. Departures must be reaped before new births."""
+    yield "empty", ()
+    for i in range(1, len(BASE) + 1):
+        yield "prepare", BASE[:i]
+    yield "preflight", BASE + ("run",)
+    yield "supervise", WORK
+    yield "writer", WRITER
+    yield "stage", WRITER + ("ldd",)
+    yield "loader", WRITER + ("ldd", "loader")
+    yield "stage-reaped", WRITER
+    for _ in range(16):
+        yield "launcher", WRITER + ("unshare-bwrap",)
+        yield "bootstrap", WRITER + ("unshare-bwrap", "bootstrap")
+        yield "exchange", WRITER + ("unshare-bwrap", "learner")
+        yield "learner-reaped", WRITER + ("unshare-bwrap",)
+        yield "tree-reaped", WRITER
+    yield "writer-reaped", WORK
+    yield "audit", WORK + ("audit",)
+    yield "audit-reaped", WORK
+    yield "publish", WORK + ("publisher",)
+    yield "publish-reaped", WORK
+    yield "cleanup", BASE + ("run",)
+    yield "run-reaped", BASE
+    yield "close", BASE + ("close",)
+    yield "outer-wait", BASE
+    yield "decision", BASE[:2]
+    yield "stop-reaped", BASE[:1]
+    yield "empty-confirmed", ()
+
+
+def va_bound(tasks, task_cap, inherited):
+    require(type(task_cap) is int and task_cap == PROFILE.tasks and inherited is True,
+            "incomplete birth coverage")
+    require(type(tasks) is tuple and len(tasks) <= task_cap, "task overflow")
+    processes = {}
+    tids = set()
+    for task in tasks:
+        require(type(task) is Task and type(task.role) is str and task.role in
+                WRITER + SANDBOX + ("ldd", "loader", "audit", "publisher",
+                                                 "close", "thread", "stub", "reaper"),
+                "unknown role")
+        require(all(type(n) is int and n > 0 for n in
+                    (task.tid, task.tgid, task.birth, task.soft_as, task.hard_as))
+                and task.tid not in tids, "task identity")
+        tids.add(task.tid)
+        limit = PROFILE.sandbox_as_bytes if task.role in SANDBOX else PROFILE.host_as_bytes
+        if task.role == "thread":
+            require(task.tgid in processes and task.tid != task.tgid, "unbound thread")
+            limit = processes[task.tgid]
+        require(task.soft_as == task.hard_as == limit, "RLIMIT_AS")
+        require(processes.setdefault(task.tgid, limit) == limit, "shared VA mismatch")
+    require(processes.keys() <= tids and all(t.tgid == t.tid or t.role == "thread" for t in tasks),
+            "missing process leader")
+    require(task_cap * PROFILE.host_as_bytes <= PROFILE.total_as_bytes, "aggregate VA")
+    return sum(processes.values())

@@ -1,0 +1,693 @@
+SBC-05 | Statische Lesefassung von test_closure.py | Kein Ausführungspfad.
+
+"""Offline closure qualification using disposable evidence and inert children."""
+
+import argparse
+from contextlib import ExitStack, contextmanager, redirect_stderr
+import errno
+import fcntl
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("r06_fixture_launcher", HERE / "launcher.py")
+c = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(c)
+b = c.b
+RUN_ID = "[FIXTURE]"
+SESSION = "[FIXTURE]"
+NONCE = "[FIXTURE]"
+DATA_ID = "EXP-F02-SYNTHETIC-MDP01-" + "A" * 32
+STOP = "mdp01-f05-r02-" + "c" * 32
+COMMAND = ["[SYSTEMWERKZEUG]", "-I", "-S", "-B"]
+
+
+def put(path, raw):
+    path.touch(mode=0o600)
+    path.write_bytes(raw)
+
+
+def documents(root, start):
+    """Full report/anchor shape with deterministic test data, never learner data."""
+    run = root / f"mdp01-f04-{NONCE}"
+    run.mkdir(mode=0o700)
+    (run / "data").mkdir(mode=0o700)
+    (run / "process").mkdir(mode=0o700)
+    (run / "data" / DATA_ID).mkdir(mode=0o700)
+    put(run / "data" / DATA_ID / "test-only", b"fixture data\n")
+    hashes = []
+    for index in range(1, 17):
+        raw = b.canonical({"fixture": index})
+        put(run / f"process/process-{index:02d}.json", raw)
+        hashes.append(b.sha(raw))
+    work, total = start + 120_000, start + 180_000
+    binding = {"nonce": NONCE, "mode": "FIXED-SYNTHETIC-EIGHT", "seed": None,
+               "source_sha256": b.ORIGINAL[3], "f03_source_sha256": b.ORIGINAL[2],
+               "t0_boottime_ms": start, "work_end_ms": work, "total_end_ms": total,
+               "accepted_steps_limit": 8, "retry": 0, "exploration": "NOT AUTHORIZED",
+               "retained_bytes": b.PROFILE["f04_retained_bytes"],
+               "retained_files": b.PROFILE["f04_retained_files"],
+               "host_peak_logical_bytes": b.PROFILE["f04_peak_bytes"],
+               "host_peak_files": b.PROFILE["f04_peak_files"],
+               "observed_task_ceiling": b.PROFILE["f04_sampled_tasks"],
+               "host_as_bytes": b.PROFILE["host_process_va_bytes"]}
+    facts = {"exact_f01": True, "steps": 8, "f02_reaped_identities": 32,
+             "checkpoint_sha256": "a" * 64, "model": "b" * 64,
+             "learner_transport": {"request_bytes": 100, "stdout_bytes": 100, "stderr_bytes": 0},
+             "max_exchange_ns": 10, "retained_before_audit_and_closure_bytes": 100,
+             "retained_files_before_reports": 18}
+    binding_raw, facts_raw = b.canonical(binding), b.canonical(facts)
+    put(run / "f04-binding.json", binding_raw)
+    put(run / "f04-audit.json", facts_raw)
+
+    def phase(pid, message):
+        return {"accepted": True, "reason": None, "stop_requested_ms": None,
+                "first_signal_batch_ms": None, "root_pid": pid, "root_wait": [0, start],
+                "empty_ms": start, "cleanup_end_ms": total, "checked_ms": start,
+                "cleanup_confirmed": True, "control_eof": True, "waited": {str(pid): 0},
+                "signal_errors": [], "message": message,
+                "wait4_max_rss_kib": 1, "wait4_user_ms": 0, "wait4_system_ms": 0}
+
+    console = {"nonce": NONCE, "t0_ms": start, "work_end_ms": work, "total_end_ms": total,
+               "checked_ms": start, "status": "COMPLETE", "phases": [
+                   phase(1, {"binding_sha256": b.sha(binding_raw), "process_sha256": hashes,
+                             "stage_bytes": 1, "stage_files": 1, "stage_sha256": c.STAGE_SHA,
+                             "session": DATA_ID, "model": facts["model"], "terminal_sha256": "d" * 64,
+                             "writer_proc_io": {"wchar": 1}}),
+                   phase(2, facts | {"audit_sha256": b.sha(facts_raw)})],
+               "observed": {"peak_sampled_tasks_including_supervisor": 3,
+                            "peak_sampled_sum_va_kib": 1000, "peak_sampled_sum_rss_kib": 500,
+                            "peak_sampled_threads_by_child_comm": {"fixture": 1},
+                            "sampled_identities": 3}}
+    closure_raw = b.canonical(console | {"status": "OBSERVED_COMPLETE"})
+    put(run / "f04-closure.json", closure_raw)
+    return b.canonical(console | {"publication": phase(3, {"sha256": b.sha(closure_raw)})})
+
+
+class Fixture:
+    def __init__(self, path):
+        self.root = path
+        self.logs = path / "logs"
+        self.evidence = path / "evidence"
+        self.slot = self.logs / f"f05-{RUN_ID}"
+        self.argv = argparse.Namespace(original=path, session=SESSION, preflight=path / "preflight",
+                                       log_root=self.logs, approval_id=RUN_ID, outer_exit=0)
+        self.wait_owner = {"pid": 42, "start_ticks": 123}
+        self.log = {"path": str(self.logs)}
+        self.host = {"boot": c.r02.boot_id(), "uid": os.getuid(), "session": SESSION,
+                     "machine": b.sha(Path("[SYSTEMIDENTITÄT]").read_bytes())}
+        host_net = self.host | {"net_namespace": c.net_namespace()}
+        technical = {"host": host_net, "operator": "test-operator",
+                     "stop_terminal": {"host": host_net, "tty": "[TESTTERMINAL]"},
+                     "window": {"start_boottime_ns": 1, "end_boottime_ns": 1}}
+        self.binding = c.source_extension() | {
+            "host": self.host, "log": self.log, "evidence": {"path": str(self.evidence)},
+            "technical_evidence": technical, "operator_entry": ["exec", *c.entry_argv(self.argv)],
+            "argv": ["[SYSTEMWERKZEUG]"]}
+        self.approval = {"run_id": RUN_ID, "binding": self.binding,
+                         "owner_confirmation": c.owner_confirmation(self.binding)}
+        self.argv.approval_sha256 = b.sha(b.canonical(self.approval))
+
+    def prepare(self):
+        self.logs.mkdir(mode=0o700)
+        self.evidence.mkdir(mode=0o700)
+
+    def receipt(self, t0):
+        return {"approval": self.approval, "approval_sha256": self.argv.approval_sha256,
+                "stop_socket": STOP, "observer": self.wait_owner, "t0": t0}
+
+    @contextmanager
+    def private_root(self, path, *, read_only=False):
+        path = Path(path)
+        self.assert_fixture_path(path)
+        fd = os.open(path, b.DIR)
+        try:
+            yield fd, {"path": str(path)}
+        finally:
+            os.close(fd)
+
+    def assert_fixture_path(self, path):
+        if path not in (self.logs, self.evidence, self.slot):
+            raise AssertionError(f"not a private fixture path: {path}")
+
+    def args(self, command):
+        return [command, "--original", str(self.argv.original), "--session", SESSION,
+                "--preflight", str(self.argv.preflight), "--log-root", str(self.logs), "--approval-id", RUN_ID,
+                "--approval-sha256", self.argv.approval_sha256]
+
+
+class Closure(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="[TESTLAUF]-", dir=os.environ["R06_FIXTURES"])
+        self.addCleanup(folder.cleanup)
+        self.f = Fixture(Path(folder.name))
+        f = self.f
+        f.prepare()
+        f.slot.mkdir(mode=0o700)
+        self.observed = 103.0
+        self.reply = lambda proposal, _: (proposal, b.sha(proposal))
+        raw = documents(f.evidence, 100_000)
+        inventory = self.inventory(raw)
+        self.result = c.s.Capture(
+            waited=101, closed=102, exitcode=0, empty=True, eof={"stdout", "stderr"},
+            data={"stdout": raw, "stderr": b""}).record(c.r02.Lease(100))
+        self.result.update(status="AUDITED", closure_error=None, f04_nonce=NONCE,
+                           audit_inventory_sha256=inventory,
+                           consumption_sha256=b.sha(b.canonical(f.receipt(100.0))),
+                           console_sha256={"stdout": b.sha(raw), "stderr": b.sha(b"")})
+        for name, value in {"consumed.json": b.canonical(f.receipt(100.0)),
+                            "f04.jsonl": raw, "f04.stderr": b"", "f04.exit": b"0\n",
+                            c.RESULT: b.canonical(self.result)}.items():
+            put(f.slot / name, value)
+
+    def inventory(self, raw):
+        with patch.object(b, "private_root", self.f.private_root), \
+                patch.object(c.r02, "boot", return_value=self.observed):
+            return c.audit_inventory(self.f.binding, json.loads(raw), 280)
+
+    def command(self, exitcode=0, session=SESSION, approval_sha=None):
+        f = self.f
+        args = f.args("close") + ["--outer-exit", str(exitcode)]
+        args[args.index("--session") + 1] = session
+        if approval_sha is not None:
+            args[args.index("--approval-sha256") + 1] = approval_sha
+        with (f.slot / c.RESULT).open("rb") as observed_result, \
+                patch.object(b, "private_root", f.private_root), \
+                patch.object(b, "log_path", return_value=f.logs), \
+                patch.object(b, "identifier", side_effect=lambda v: self.assertEqual(v, RUN_ID)), \
+                patch.object(c.resource, "setrlimit"), patch.object(c.os, "umask"), \
+                patch.object(c, "observer", return_value=f.wait_owner), \
+                patch.object(c.r02, "boot", return_value=self.observed), \
+                patch.object(c, "confirm_operator", side_effect=self.reply), \
+                patch.dict(os.environ, XDG_SESSION_ID=SESSION), redirect_stderr(io.StringIO()):
+            fd = fcntl.fcntl(observed_result.fileno(), fcntl.F_DUPFD_CLOEXEC, 10)
+            try:
+                return c.main([*args, "--result-fd", str(fd)])
+            finally:
+                os.close(fd)
+
+    def result_with(self, **fields):
+        put(self.f.slot / c.RESULT, b.canonical(self.result | fields))
+
+    def console_with(self, raw):
+        put(self.f.slot / "f04.jsonl", raw)
+        self.result_with(bytes={"stdout": len(raw), "stderr": 0},
+                         console_sha256={"stdout": b.sha(raw), "stderr": b.sha(b"")})
+
+    def lines(self):
+        return (self.f.slot / c.RESULT).read_bytes().splitlines(keepends=True)
+
+    def assert_hold(self, **kwargs):
+        self.assertEqual(self.command(**kwargs), 2)
+        self.assertNotIn(b'"acceptance":"VERIFIED"', b"".join(self.lines()))
+
+    def changed_confirmation(self, **fields):
+        def respond(proposal, _):
+            raw = b.canonical(json.loads(proposal) | fields)
+            return raw, b.sha(raw)
+        self.reply = respond
+
+    def test_valid_dispatch_calls_accept_closure(self):
+        originals = {name: b.sha((self.f.slot / name).read_bytes()) for name in b.SLOTS}
+        with patch.object(c, "accept_closure", wraps=c.accept_closure) as acceptance:
+            self.assertEqual(self.command(), 0)
+            acceptance.assert_called_once()
+        first, claim, final = self.lines()
+        self.assertEqual(b.sha(first), originals[c.RESULT])
+        self.assertEqual(json.loads(claim)["outer_exit"], 0)
+        self.assertEqual(json.loads(final)["operator"]["closure_sha256"], originals)
+        self.assertEqual({path.name for path in self.f.slot.iterdir()}, set(b.SLOTS))
+
+    def test_exit_zero_without_confirmation(self):
+        self.reply = lambda proposal, _: (b"", b.sha(b""))
+        self.assert_hold()
+
+    def test_exit_zero_prior_hold(self):
+        self.changed_confirmation(prior_hold=True)
+        self.assert_hold()
+
+    def test_nonzero_outer_exit(self):
+        self.reply = lambda *_: self.fail("must not prompt after nonzero exit")
+        self.assert_hold(exitcode=2)
+        self.assertEqual(json.loads(self.lines()[1])["outer_exit"], 2)
+
+    def test_missing_wait(self):
+        self.result_with(waited=None)
+        self.assert_hold()
+
+    def test_missing_stdout_eof(self):
+        self.result_with(eof=["stderr"])
+        self.assert_hold()
+
+    def test_missing_stderr_eof(self):
+        self.result_with(eof=["stdout"])
+        self.assert_hold()
+
+    def test_missing_reaping(self):
+        self.result_with(reaped=False)
+        self.assert_hold()
+
+    def test_missing_reaping_key(self):
+        self.result.pop("reaped")
+        self.result_with()
+        self.assert_hold()
+
+    def test_incomplete_cleanup(self):
+        self.result_with(cleanup_confirmed=False, empty=False)
+        self.assert_hold()
+
+    def test_empty_false_with_confirmed_cleanup(self):
+        self.result_with(cleanup_confirmed=True, empty=False)
+        self.assert_hold()
+
+    def test_failed_audit(self):
+        self.result_with(status="HOLD", closure_error="synthetic audit failure")
+        self.assert_hold()
+
+    def test_missing_evidence(self):
+        (self.f.slot / "f04.exit").unlink()
+        self.assert_hold()
+
+    def test_manipulated_evidence(self):
+        (self.f.slot / "f04.jsonl").write_bytes(b.canonical({"nonce": "test-fake"}))
+        self.assert_hold()
+
+    def test_manipulated_evidence_confirmation(self):
+        self.changed_confirmation(closure_sha256={})
+        self.assert_hold()
+
+    def test_foreign_session(self):
+        self.assert_hold(session="test-other-seat")
+
+    def test_foreign_approval(self):
+        before = self.lines()
+        self.assert_hold(approval_sha="a" * 64)
+        self.assertEqual(self.lines(), before)
+
+    def test_duplicate_acceptance(self):
+        self.assertEqual(self.command(), 0)
+        before = self.lines()
+        self.assertEqual(self.command(), 2)
+        self.assertEqual(self.lines(), before)
+
+    def test_existing_receipt(self):
+        with (self.f.slot / c.RESULT).open("ab") as result:
+            result.write(b'{"acceptance":"partial')
+        before = self.lines()
+        self.assert_hold()
+        self.assertEqual(self.lines(), before)
+
+    def test_deadline(self):
+        self.observed = 280.0
+        self.assert_hold()
+
+    def test_late_acceptance(self):
+        def confirm(proposal, _):
+            c.r02.boot.return_value = 280.0
+            return proposal, b.sha(proposal)
+        self.reply = confirm
+        self.assert_hold()
+
+    def test_interruption_preserves_hold(self):
+        def interrupt(*_):
+            raise KeyboardInterrupt
+        self.reply = interrupt
+        self.assert_hold()
+        self.assertEqual(json.loads(self.lines()[1])["acceptance"], "CLAIMED")
+        self.reply = lambda proposal, _: (proposal, b.sha(proposal))
+        self.assert_hold()
+
+    def test_terminal_requires_explicit_bound_confirmation(self):
+        proposal = b'{"fixture":true}\n'
+        reply = f"CONFIRM NO PRIOR HOLD {b.sha(proposal)}\n".encode("ascii")
+        with patch.object(c.sys.stdin, "fileno", return_value=0), \
+                patch.object(c.sys.stdout, "fileno", return_value=1), \
+                patch.object(c.os, "isatty", return_value=True), \
+                patch.object(c.os, "ttyname", return_value="[TESTTERMINAL]"), \
+                patch.object(c.os, "tcgetpgrp", return_value=os.getpgrp()), \
+                patch.object(c.termios, "tcgetattr", return_value=[0, 0, 0, c.termios.ICANON]), \
+                patch.object(c.r02, "boot", return_value=103.0), \
+                patch.object(c.select, "select", return_value=([0], [], [])), \
+                patch.object(c.os, "read", side_effect=[b"HOLD\n", reply]), patch("builtins.print"):
+            with self.assertRaises(b.Hold):
+                c.confirm_operator(proposal, c.r02.boot() + 1)
+            self.assertEqual(c.confirm_operator(proposal, c.r02.boot() + 1), (proposal, b.sha(proposal)))
+
+    def test_overflow(self):
+        self.result_with(overflow=["stdout"])
+        self.assert_hold()
+
+    def test_trigger(self):
+        self.result_with(trigger=101.0)
+        self.assert_hold()
+
+    def test_boolean_exitcode(self):
+        self.result_with(exitcode=False)
+        self.assert_hold()
+
+    def test_time_values(self):
+        for value in (True, float("nan"), float("inf"), "101", -1, 2**60):
+            with self.subTest(value=value), self.assertRaises(b.Hold):
+                docs = {name: (self.f.slot / name).read_bytes() for name in b.SLOTS}
+                docs[c.RESULT] = b.canonical(self.result | {"waited": value})
+                receipt = json.loads(docs["consumed.json"])
+                with patch.dict(os.environ, XDG_SESSION_ID=SESSION):
+                    c.closure_evidence(docs, receipt, self.f.argv, outer_exit=0, observed=103)
+
+    def test_work_deadline(self):
+        self.result_with(waited=230.0, closed=231.0)
+        self.observed = 232.0
+        self.assert_hold()
+
+    def test_incomplete_audit_console(self):
+        self.console_with(b.canonical({"nonce": NONCE}))
+        self.assert_hold()
+
+    def test_wrong_inner_audit_deadline(self):
+        console = json.loads((self.f.slot / "f04.jsonl").read_bytes())
+        console["phases"][1]["checked_ms"] = console["work_end_ms"]
+        self.console_with(b.canonical(console))
+        self.assert_hold()
+
+    def reply_after(self, change):
+        def respond(proposal, _):
+            change()
+            return proposal, b.sha(proposal)
+        self.reply = respond
+
+    def test_removed_evidence_during_confirmation(self):
+        self.reply_after((self.f.slot / "f04.exit").unlink)
+        self.assert_hold()
+
+    def test_changed_evidence_during_confirmation(self):
+        path = self.f.evidence / f"mdp01-f04-{NONCE}/data/{DATA_ID}/test-only"
+        self.reply_after(lambda: path.write_bytes(b"synthetic change\n"))
+        self.assert_hold()
+
+    def test_replaced_log_same_bytes_during_confirmation(self):
+        path = self.f.slot / "f04.exit"
+        spare = self.f.root / "replacement"
+        put(spare, path.read_bytes())
+        self.reply_after(lambda: spare.replace(path))
+        self.assert_hold()
+
+    def test_foreign_time_basis(self):
+        put(self.f.slot / "consumed.json", b.canonical(self.f.receipt(100.5)))
+        self.assert_hold()
+
+    def test_foreign_run_identity(self):
+        receipt = self.f.receipt(100)
+        receipt["approval"]["run_id"] = "test-other"
+        put(self.f.slot / "consumed.json", b.canonical(receipt))
+        self.assert_hold()
+
+    def test_foreign_stop_channel(self):
+        put(self.f.slot / "consumed.json", b.canonical(
+            self.f.receipt(100.0) | {"stop_socket": "mdp01-f05-r02-" + "d" * 32}))
+        self.assert_hold()
+
+    def test_later_exit_cannot_replace_observation(self):
+        self.assert_hold(exitcode=7)
+        before = self.lines()
+        self.assert_hold(exitcode=0)
+        self.assertEqual(self.lines(), before)
+        self.assertEqual(json.loads(before[1])["outer_exit"], 7)
+
+    def test_failure_after_verified(self):
+        append = c.append_receipt
+
+        def late(fd, raw, size):
+            append(fd, raw, size)
+            if json.loads(raw)["acceptance"] == "VERIFIED":
+                c.r02.boot.return_value = 280.0
+
+        with patch.object(c, "append_receipt", side_effect=late):
+            self.assertEqual(self.command(), 2)
+        before = self.lines()
+        self.assertEqual(json.loads(before[-1])["acceptance"], "VERIFIED")
+        self.assertEqual(self.command(), 2)
+        self.assertEqual(self.lines(), before)
+
+
+class PipeStop:
+    """Local selector input for the capture fixture, without creating a socket."""
+    name = STOP
+
+    def __enter__(self):
+        self.socket, self.writer = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
+        self.trigger = None
+        return self
+
+    def __exit__(self, *_):
+        os.close(self.writer)
+        os.close(self.socket)
+
+    def receive(self):
+        return self.trigger
+
+    def interrupt(self, *_):
+        self.trigger = c.r02.boot()
+
+
+@contextmanager
+def inert_inhibitor(*_):
+    yield lambda: True
+
+
+class FixtureLogind:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    inhibit = staticmethod(inert_inhibitor)
+
+
+def fixture_driver(root, mode):
+    """Run real R06 dispatch/capture/acceptance; replace only external dependencies."""
+    c.ENTRY = root / "entry.bash"
+    f = Fixture(root)
+    capture = c.r02.capture
+    gate = c.r02.check_finish
+
+    @contextmanager
+    def fixture_consume(_, run_id, receipt):
+        if run_id != RUN_ID:
+            raise AssertionError("not a fixture")
+        f.slot.mkdir(mode=0o700)
+        with f.private_root(f.slot) as (fd, _):
+            b.log_write(fd, "consumed.json", b.canonical(receipt))
+            yield fd
+
+    def harmless_capture(_, **kwargs):
+        raw = documents(f.evidence, int(c.r02.boot() * 1000))
+        capture([*COMMAND, "-c", f"import sys; sys.stdout.buffer.write({raw!r})"], **kwargs)
+
+    def harmless_audit(original, log):
+        if original != root or log != f.slot:
+            raise AssertionError("fixture attempted external audit")
+        return c.audit_inventory(f.binding, json.loads((log / "f04.jsonl").read_bytes()),
+                                 c.r02.boot() + 1)
+
+    def final_gate(runtime, stop, lease):
+        gate(runtime, stop, lease)
+        if mode == "final-gate" and (f.slot / c.RESULT).exists():
+            raise b.Hold("fixture failed check after audited result")
+
+    def interrupt_before_claim(*_):
+        raise KeyboardInterrupt
+
+    accept = c.accept_closure
+
+    def expired_observer_clock(proposal, cutoff):
+        verdict = json.loads(accept(proposal, cutoff))
+        return b.canonical(verdict | {"observer_cutoff_cs": 1})
+
+    identifier = b.identifier
+    r02 = c.r02
+    with ExitStack() as stack:
+        for module, name, replacement in (
+                (b, "private_root", f.private_root), (b, "log_path", lambda: f.logs),
+                (b, "consume", fixture_consume),
+                (b, "identifier", lambda v, *, development=False: identifier(v, development=True)),
+                (c, "inspect", lambda *_: f.binding), (c, "check_window", lambda *_: None),
+                (r02, "require_offline", lambda: None), (r02, "Stop", PipeStop),
+                (r02, "Logind", FixtureLogind), (r02, "capture", harmless_capture),
+                (r02, "audit_original", harmless_audit), (r02, "check_finish", final_gate)):
+            stack.enter_context(patch.object(module, name, replacement))
+        if mode == "before-claim":
+            stack.enter_context(patch.object(c, "append_receipt", interrupt_before_claim))
+        if mode == "late-observer":
+            stack.enter_context(patch.object(c, "accept_closure", expired_observer_clock))
+        return c.main()
+
+
+class Operational(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="[TESTLAUF]-entry-", dir=os.environ["R06_FIXTURES"])
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name)
+        entry = path / "entry.bash"
+        put(entry, (HERE / entry.name).read_bytes())
+        with patch.object(c, "ENTRY", entry):
+            self.f = Fixture(path)
+            self.entry_argv = [*c.entry_argv(self.f.argv), RUN_ID, self.f.argv.approval_sha256]
+        self.f.prepare()
+        owner = self.f.logs / f"owner-{RUN_ID}.json"
+        put(owner, b.canonical(self.f.approval))
+        owner.chmod(0o400)
+        self.driver = path / "launcher.py"
+        put(self.driver, f"""
+import os
+from pathlib import Path
+import runpy
+fixture = runpy.run_path({str(Path(__file__).resolve())!r})
+raise SystemExit(fixture["fixture_driver"](Path(__file__).parent, os.environ["R06_TEST_MODE"]))
+""".encode("ascii"))
+
+    def environment(self, mode):
+        return {"PATH": "[STANDARDPFAD]", "LC_ALL": "C", "XDG_SESSION_ID": SESSION,
+                "R06_TEST_MODE": mode}
+
+    def entry(self, mode):
+        pid, master = pty.fork()
+        if pid == 0:
+            try:
+                os.execve(self.entry_argv[0], self.entry_argv, self.environment(mode))
+            finally:
+                os._exit(125)
+        waited = False
+        try:
+            output = b""
+            sent = False
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                readable, _, _ = select.select([master], [], [], max(0, deadline - time.monotonic()))
+                if not readable:
+                    break
+                try:
+                    raw = os.read(master, 8192)
+                except OSError as exc:
+                    if exc.errno != errno.EIO:
+                        raise
+                    raw = b""
+                if not raw:
+                    _, status = os.waitpid(pid, 0)
+                    waited = True
+                    return os.waitstatus_to_exitcode(status), output
+                output += raw
+                self.assertLess(len(output), 16384)
+                for line in output.split(b"\r\n")[:-1]:
+                    if not sent and line.startswith(b"CONFIRM NO PRIOR HOLD "):
+                        os.write(master, line + b"\n")
+                        sent = True
+            self.fail(f"fixture terminal timed out: {output[-1800:]!r}")
+        finally:
+            os.close(master)
+            if not waited:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+
+    def direct(self, command, *args):
+        return subprocess.run([*COMMAND, str(self.driver), *self.f.args(command), *args],
+                              env=self.environment("valid"), capture_output=True, timeout=5, check=False)
+
+    def test_entry_gates_total_pass_on_close_and_passes_wait_status(self):
+        code, output = self.entry("valid")
+        self.assertEqual(code, 0, output)
+        self.assertIn(b"PASS: gebundener Gesamtabschluss", output)
+        first, claim, final = map(json.loads, (self.f.slot / c.RESULT).read_bytes().splitlines())
+        self.assertEqual(first["status"], "AUDITED")
+        self.assertEqual(claim["outer_exit"], 0)
+        self.assertEqual(final["operator"]["outer_exit"], 0)
+        self.assertEqual(final["operator"]["audit_inventory_sha256"], first["audit_inventory_sha256"])
+        self.assertEqual(final["acceptance"], "VERIFIED")
+        self.assertEqual(sorted(p.name for p in self.f.slot.iterdir()), sorted(b.SLOTS))
+
+    def test_technical_final_gate_after_audited(self):
+        code, output = self.entry("final-gate")
+        self.assertEqual(code, 2, output)
+        self.assertNotIn(b"PASS:", output)
+        self.assertTrue((self.f.slot / c.RESULT).is_file(), output)
+        first, claim = map(json.loads, (self.f.slot / c.RESULT).read_bytes().splitlines())
+        self.assertEqual(first["status"], "AUDITED")
+        self.assertEqual(claim["outer_exit"], 2)
+
+    def test_interruption_before_persistent_binding(self):
+        code, output = self.entry("before-claim")
+        self.assertEqual(code, 2, output)
+        self.assertNotIn(b"PASS:", output)
+        self.assertTrue((self.f.slot / c.RESULT).is_file(), output)
+        before = (self.f.slot / c.RESULT).read_bytes()
+        self.assertEqual(before.count(b"\n"), 1)
+        retry = self.direct("close", "--outer-exit", "0", "--result-fd", "10")
+        self.assertEqual(retry.returncode, 2, retry)
+        self.assertIn(b"bound Bash wait owner", retry.stderr)
+        self.assertEqual((self.f.slot / c.RESULT).read_bytes(), before)
+        code, output = self.entry("valid")
+        self.assertEqual(code, 2, output)
+        self.assertNotIn(b"PASS:", output)
+        self.assertEqual((self.f.slot / c.RESULT).read_bytes(), before)
+
+    def test_direct_start_without_binding(self):
+        result = self.direct("run")
+        self.assertEqual(result.returncode, 2, result)
+        self.assertIn(b"bound Bash wait owner", result.stderr)
+        self.assertFalse(self.f.slot.exists())
+
+    def test_wait_owner_refuses_expired_successful_close(self):
+        code, output = self.entry("late-observer")
+        self.assertEqual(code, 2, output)
+        self.assertNotIn(b"PASS:", output)
+        final = (self.f.slot / c.RESULT).read_bytes().splitlines()[-1]
+        self.assertEqual(json.loads(final)["acceptance"], "VERIFIED")
+        self.assertEqual(json.loads(final)["observer_cutoff_cs"], 1)
+
+    def test_blocked_capture_uses_historical_stop_and_reaping(self):
+        now = c.r02.boot()
+        lease = c.r02.Lease(now, work=0.08, cleanup=0.35, escalation_reserve=0.05)
+        result = c.r02.Capture()
+        with PipeStop() as stop:
+            c.r02.capture([*COMMAND, "-c", "import time; time.sleep(2)"],
+                          cwd=self.f.root, env={"LC_ALL": "C"}, lease=lease,
+                          runtime=c.r02.RuntimeCheck(lambda: True), stop=stop, result=result)
+        self.assertEqual(result.reason, "work deadline")
+        self.assertEqual(result.trigger, now + lease.work)
+        self.assertIsNotNone(result.signalled)
+        self.assertLess(result.exitcode, 0)
+        self.assertTrue(result.record(lease)["cleanup_confirmed"])
+        self.assertEqual(result.eof, {"stdout", "stderr"})
+
+    def test_blocked_confirmation_expires_without_reply(self):
+        reader, writer = os.pipe2(os.O_CLOEXEC)
+        try:
+            with patch.object(c.sys.stdin, "fileno", return_value=reader), \
+                    patch.object(c.sys.stdout, "fileno", return_value=1), \
+                    patch.object(c.os, "isatty", return_value=True), \
+                    patch.object(c.os, "ttyname", return_value="[TESTTERMINAL]"), \
+                    patch.object(c.os, "tcgetpgrp", return_value=os.getpgrp()), \
+                    patch.object(c.termios, "tcgetattr", return_value=[0, 0, 0, c.termios.ICANON]), \
+                    patch("builtins.print"):
+                with self.assertRaisesRegex(b.Hold, "confirmation missing or late"):
+                    c.confirm_operator(b'{"fixture":true}\n', c.r02.boot() + 0.04)
+        finally:
+            os.close(reader)
+            os.close(writer)
+
+
+if __name__ == "__main__":
+    unittest.main()

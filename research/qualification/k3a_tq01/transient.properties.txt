@@ -1,0 +1,63 @@
+# TQ01 v0.1.0 — Datenentwurf, keine Unit-Datei und kein Startskript.
+# <ID> = genau 32 Kleinhexzeichen, pro Fall einmalig; kein "-" innerhalb der ID.
+# Einheitennamen liegen auf oberster Slice-Ebene. Keine Scope-/Timer-Units.
+# Backend: StartTransientUnit(name, "fail", properties, []).
+# Manager-Erweiterung reserviert beide Namen und setzt die Haltemarken VOR
+# cgroup-Realisierung; StartTransientUnit allein stellt das nicht bereit.
+#
+# k3atq<ID>.slice
+Description=TQ01 <ID> slice
+TasksAccounting=yes
+TasksMax=4
+CollectMode=inactive
+#
+# k3atq<ID>.service
+Description=TQ01 <ID> synthetic service
+Slice=k3atq<ID>.slice
+Type=exec
+ExitType=main
+ExecStart=<PINNED_TQ01_SUPERVISOR_FD_VIA_MANAGER_START_PATH>
+Delegate=pids
+DelegateSubgroup=supervisor
+TasksAccounting=yes
+TasksMax=4
+Restart=no
+RuntimeMaxSec=9s
+RuntimeRandomizedExtraSec=0
+TimeoutStartSec=3s
+TimeoutStopSec=1s
+TimeoutAbortSec=1s
+TimeoutStartFailureMode=kill
+TimeoutStopFailureMode=kill
+WatchdogSec=0
+KillMode=control-group
+KillSignal=SIGTERM
+SendSIGKILL=yes
+FinalKillSignal=SIGKILL
+CollectMode=inactive
+LimitAS=134217728:134217728
+LimitCORE=0:0
+LimitFSIZE=262144:262144
+UMask=0077
+StandardInput=null
+StandardOutput=null
+StandardError=null
+NoNewPrivileges=yes
+PrivateNetwork=yes
+#
+# Kein [Install], keine Restart-, OnFailure-/Exec*-Hooks, kein PAMName,
+# keine DynamicUser-/NSS-Auflösung beim Start, keine Shell, keine Extension
+# der Timeouts, kein Apply-/Reload-Kommando.
+#
+# Zusätzlich vom gebundenen Managerstartpfad zu erzwingen (keine Unit-Keys):
+# v2 domain, pids an Slice, Service und Arbeitsbaum weitergeben; vor erstem
+# Clone: direkte Platzierung in supervisor=1; arbeitsbaum=3 (prozesslos),
+# arbeitsbaum/control=1, arbeitsbaum/fixture=2. Für späteres K3-A statt
+# fixture A1/A2/A3=je 2, nur ein Fall aktiv; keine TQ01-Prüfmodi.
+# Root besitzt Steuerdateien; keine cgroup-Schreibrechte aus dem Service
+# per User=/chown= ableiten. Supervisor/Control mit zweckgebundenen FDs
+# und abgegrenzten Rechten, Fixture ab Exec ohne Rechte und ohne FD-Lecks.
+# Typisierte D-Bus-Werte und Live-Readbacks müssen vor P2 gepinnt sein;
+# insbesondere Micros/Tasks als t, Kill-Signale als i, bool als b,
+# DelegateControllers als as/Delegate als b gemäß installierter Schnittstelle.
+# Statische Syntax oder gesetzte Unit-Property reicht nicht für Wirkung ab Clone.

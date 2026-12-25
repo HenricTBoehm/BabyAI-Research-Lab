@@ -1,0 +1,8 @@
+research/ECA-01-EXP-G02-F07-K3-A-TQ01-Administrative-Enforcement-Endpoint-Qualification-Plan-v0.1.0.md
+research/qualification/k3a_tq01/FILES.txt
+research/qualification/k3a_tq01/SHA256SUMS
+research/qualification/k3a_tq01/SOURCES.md
+research/qualification/k3a_tq01/fixture.c
+research/qualification/k3a_tq01/matrix.md
+research/qualification/k3a_tq01/runbook.md
+research/qualification/k3a_tq01/transient.properties.txt

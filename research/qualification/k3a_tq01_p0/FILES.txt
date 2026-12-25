@@ -1,0 +1,12 @@
+research/ECA-01-EXP-G02-F07-K3-A-TQ01-P0-Administrative-Backend-Development-and-Contract-Qualification-v0.1.0.md
+research/qualification/k3a_tq01_p0/FILES.txt
+research/qualification/k3a_tq01_p0/README.md
+research/qualification/k3a_tq01_p0/SHA256SUMS
+research/qualification/k3a_tq01_p0/backend.py
+research/qualification/k3a_tq01_p0/contract.py
+research/qualification/k3a_tq01_p0/ledger.py
+research/qualification/k3a_tq01_p0/linux_draft.py
+research/qualification/k3a_tq01_p0/state.py
+research/qualification/k3a_tq01_p0/synthetic.py
+research/qualification/k3a_tq01_p0/test_contract.py
+research/qualification/k3a_tq01_p0/verify_sources.py

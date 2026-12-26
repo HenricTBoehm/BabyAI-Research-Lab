@@ -1,0 +1,99 @@
+SBC-07 · STATISCHE LESEFASSUNG · KEIN AUSFÜHRUNGSPFAD
+Historische Quelle integration.py · technische Durchsicht des Offline-Modells.
+Quellenpins beziehen sich auf die historische Fassung. Keine Zulassung und kein Startrecht.
+
+"""Serial, synthetic D boundary over the fixed B eight-pair candidate."""
+from dataclasses import dataclass
+
+from ..exp01_mdp01_f06_r03_a import contract as a
+from ..exp01_mdp01_f06_r03_b import continuity as b, decision
+from ..exp01_mdp01_f06_r03_c import contract as c
+
+
+@dataclass(frozen=True, slots=True)
+class Prefix:
+    ordinal: int
+    head: str
+    checkpoint: str
+    model: str
+    exchange: tuple
+
+
+class Session(c.Candidate):
+    """Observe the original C hook and B state machine without replacing their gates."""
+    def __init__(self, root):
+        super().__init__(root)
+        self.binding = (self.anchor, self.identity, self.digest, self.seal)
+        self.admitted_plan, self.admitted_proof = self.plan, self.proof
+        self.prefixes = []
+        self.pending = None
+        self.consumes = 0
+
+    def _handoff(self, run, name):
+        super()._handoff(run, name)
+        anchor, identity, digest, seal = self.binding
+        b.require(self.anchor is anchor and self.plan is self.admitted_plan
+                  and self.proof is self.admitted_proof, "changed A/C binding")
+        c.exact((self.identity, self.digest, self.seal), (identity, digest, seal))
+        if name == "consume":
+            self.consumes += 1
+            c.exact(self.consumes, 1)
+            c.exact(anchor.run, b.sha(identity.encode()))
+            c.exact(anchor.profile, a.PROFILE_SHA)
+            c.exact(anchor.source, b.sources())
+            return
+
+        if name == "reserve-storage":
+            self.slots = tuple(sorted(self.cap.items()))
+            self.allowance = a.C.sqlite
+        c.exact(tuple(sorted(self.cap.items())), self.slots)
+        c.exact(self.reserved, True)
+        if name in ("reserve-storage", "prepare", "commit"):
+            c.exact(self.sql_left, self.allowance)
+            copies = 1 if name == "prepare" else 2
+            self.allowance -= copies * (self.cap["db"] + self.cap["sidecar"])
+        if name == "dispatch":
+            c.exact(self.admission.starts, 2*len(self.prefixes))
+        if self.session is None:
+            return
+
+        s = self.session
+        c.exact(s.supervision.t0, anchor.t0)
+        c.exact(s.session, identity)
+        n = len(self.prefixes) + 1
+        if name == "dispatch":
+            c.exact((self.admission.attempts, self.updates, s.state.steps), (n, n-1, n-1))
+            c.exact(self.pending, None)
+        elif name == "update":
+            # B rechecks authorization after this hook, immediately before exchange.
+            c.exact((s.state.steps, self.synced, self.updates, len(self.wire)),
+                    (n-1, n, n-1, 2*n-1))
+            c.exact(self.pending, None)
+            self.pending = (n, s._writer.receipt.head)
+        elif name == "published":
+            c.exact(self.pending, (n, s.state.head))
+            c.exact((self.updates, s.state.steps, len(self.wire)), (n, n, 2*n))
+            b.replay(self)
+            self.prefixes.append(Prefix(n, s.state.head, s.checkpoint_anchor,
+                                        s.state.fingerprint(), tuple(map(tuple, self.wire[-2:]))))
+            self.pending = None
+        elif name == "closed":
+            c.exact(len(self.prefixes), a.C.integrated_steps)
+            c.exact(self.pending, None)
+            c.exact(self.sql_left, self.allowance)
+            self.chain_digest = decision.inventory(self)
+        elif name == "outer":
+            c.exact(decision.inventory(self), self.chain_digest)
+            c.exact(self.observer.waited, decision.outer_wait(self)[0])
+        elif name in ("challenge", "answered"):
+            c.exact(self.closed, self.chain_digest)
+            c.exact(self.guard.first, self.plan.closure.trigger)
+
+    def fallback(self, intervention):
+        """Delivery evidence for an interrupted fixture never authorizes success."""
+        b.require(self.state == "HOLD" and self.hold.exists(), "missing durable hold")
+        return self.guard.confirm(intervention)
+
+
+def operational_start():
+    c.operational_start()

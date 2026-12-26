@@ -1,0 +1,7 @@
+research/ECA-01-EXP-01-MDP01-F06-R03-D-R02-Cumulative-Resource-Accounting-Integration-Correction-and-Synthetic-Requalification-v0.1.0.md
+research/reference_models/exp01_mdp01_f06_r03_d_r02/AUSGANG.sha256
+research/reference_models/exp01_mdp01_f06_r03_d_r02/POSITIVE-LIST.txt
+research/reference_models/exp01_mdp01_f06_r03_d_r02/README.md
+research/reference_models/exp01_mdp01_f06_r03_d_r02/SHA256SUMS
+research/reference_models/exp01_mdp01_f06_r03_d_r02/integration.py
+research/reference_models/exp01_mdp01_f06_r03_d_r02/qualify.py

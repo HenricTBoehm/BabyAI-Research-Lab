@@ -1,0 +1,329 @@
+SBC-07 · STATISCHE LESEFASSUNG · KEIN AUSFÜHRUNGSPFAD
+Historische Quelle adapter.py · technische Durchsicht des Offline-Modells.
+Quellenpins beziehen sich auf die historische Fassung. Keine Zulassung und kein Startrecht.
+
+"""In-memory checks only. The caller supplies an independent expected anchor."""
+from dataclasses import fields
+import re
+
+from ..exp01_mdp01_f05_r04_r08_b01.contract import Status, require
+from .contract import (
+    Anchor, C, Closure, CONTROL, ENTRY, Evidence, Exit, FALLBACK,
+    Frame, HELPER, KIB, LAUNCHER, Ledger, Member, OBSERVER,
+    Object, PROFILE_SHA, RUN, SANDBOX, SECOND, STAGE, STOP, SUPERVISOR, Task,
+    Usage, WORKLOAD, WRITER_ROLE, Write, inventory, leaf, limits,
+    totals, transitions,
+)
+
+
+def exact(value, expected):
+    """As in B01: no coercion of booleans, floats or tuple members."""
+    require(type(value) is type(expected), "type substitution")
+    if type(expected) is tuple:
+        require(len(value) == len(expected), "arity")
+        for actual, wanted in zip(value, expected):
+            exact(actual, wanted)
+    elif hasattr(type(expected), "__dataclass_fields__"):
+        for field in fields(expected):
+            exact(getattr(value, field.name), getattr(expected, field.name))
+    else:
+        require(value == expected, "different value")
+
+
+def bounded(n, cap, reason, minimum=0):
+    require(type(n) is int and minimum <= n <= cap, reason)
+
+
+def token(value):
+    require(type(value) is str and re.fullmatch("[0-9a-f]{64}", value), "token")
+
+
+def hierarchy(anchor):
+    require(type(anchor) is Anchor, "anchor")
+    exact(anchor.profile, PROFILE_SHA)
+    for value in (anchor.run, anchor.boot, anchor.invocation, anchor.challenge, anchor.source):
+        token(value)
+    bounded(anchor.mount, 2**63 - 1, "mount", 1)
+    bounded(anchor.t0, 2**63 - C.total_ns - 1, "t0", 1)
+    require(type(anchor.steps) is int and anchor.steps in (1, C.integrated_steps)
+            and type(anchor.helper) is bool, "trace format")
+    require(type(anchor.operation_caps) is tuple and len(anchor.operation_caps) == 3, "operation pins")
+    for cap in anchor.operation_caps:
+        bounded(cap, 2**63 - 1, "operation cap", 1)
+    # Fixed positive list for the synthetic hierarchy, including both ancestors.
+    require(type(anchor.objects) is tuple and len(anchor.objects) == 6, "ancestor missing")
+    inodes, generations = set(), set()
+    for node, (name, parent, limit) in zip(anchor.objects, (
+            ("root", None, C.total), ("session", 0, C.total), ("A", 1, C.admin),
+            (CONTROL, 2, C.control), (FALLBACK, 2, C.fallback), (WORKLOAD, 1, C.workload))):
+        require(type(node) is Object, "object")
+        bounded(node.inode, 2**64 - 1, "inode", 1)
+        token(node.generation)
+        require(node.inode not in inodes and node.generation not in generations, "aliased node")
+        inodes.add(node.inode)
+        generations.add(node.generation)
+        exact(node, Object(name, 0 if parent is None else anchor.objects[parent].inode,
+                           node.inode, node.generation, limit))
+
+
+def usage(sample, count, cap, scratch=False):
+    require(type(sample) is Usage, "usage")
+    bounded(count, cap.tasks, "tasks")
+    exact(sample.tasks, count)
+    exact(sample.populated, bool(count))
+    bounded(sample.memory, cap.memory, "memory")
+    for value in (sample.swap, sample.zswap, sample.oom):
+        exact(value, 0)
+    bounded(sample.scratch, C.scratch if scratch else 0, "scratch")
+    bounded(sample.largest_file, min(sample.scratch, C.scratch_file), "scratch file")
+    require(sample.scratch <= sample.memory, "missing scratch charge")
+
+
+def account(frame):
+    counts = {CONTROL: 0, FALLBACK: 0, WORKLOAD: 0}
+    va = 0
+    for member in frame.members:
+        counts[member.domain] += 1
+        va += member.task.hard_as
+    a, f, w = counts.values()
+    usage(frame.control, a, C.control)
+    usage(frame.fallback, f, C.fallback)
+    usage(frame.admin, a + f, C.admin)
+    usage(frame.workload, w, C.workload, scratch=True)
+    bounded(frame.stage_charge, C.stage, "stage memory")
+    require(frame.stage_charge + frame.workload.scratch <= frame.workload.memory,
+            "missing stage charge")
+    require(frame.admin.memory == frame.control.memory + frame.fallback.memory
+            and frame.admin.memory + frame.workload.memory <= C.total.memory,
+            "non-additive charges")
+    bounded(a + f + w, C.total.tasks, "total tasks")
+    bounded(va, C.total_va, "aggregate VA")
+
+
+# External reaper is represented by 0. No extra session child hidden in that slot.
+PARENT = {OBSERVER: None, STOP: None, ENTRY: OBSERVER, RUN: ENTRY, SUPERVISOR: RUN,
+          WRITER_ROLE: SUPERVISOR, HELPER: OBSERVER, "audit": SUPERVISOR,
+          "publisher": SUPERVISOR, "close": ENTRY}
+for branch in (STAGE, SANDBOX):
+    PARENT.update(zip(branch, (WRITER_ROLE,) + branch[:-1]))
+
+
+def check_member(member, active, previous, last_birth, now):
+    require(type(member) is Member and type(member.task) is Task, "task")
+    task = member.task
+    role = task.role
+    require(type(role) is str, "role")
+    exact(member.domain, leaf(role))
+    parent = PARENT[role]
+    exact(member.parent_birth, active[parent].task.birth if parent else 0)
+    va, cpu = limits(role)
+    bounded(task.tid, 2**31 - 1, "tid", 1)
+    exact(task.tgid, task.tid)
+    bounded(task.birth, now, "birth", 1)
+    exact((task.soft_as, task.hard_as, member.cpu_limit_s, member.core), (va, va, cpu, 0))
+    require(member.prebound is True and member.inherited is True, "late binding")
+    bounded(member.initial_bytes, va, "initial image", 1)
+    bounded(member.cpu_ns, min(cpu*SECOND, now - task.birth), "process CPU")
+    if role in previous:
+        old = previous[role]
+        exact(task, old.task)
+        exact(member.initial_bytes, old.initial_bytes)
+        require(member.cpu_ns >= old.cpu_ns, "CPU refund")
+    else:
+        require(task.birth > last_birth, "stale or replayed birth")
+        last_birth = task.birth
+    return last_birth
+
+
+def timeline(anchor, frames):
+    require(type(frames) is tuple, "timeline")
+    previous = {}
+    now = last_birth = anchor.t0
+    launch = ready = drain = None
+    for i, ((phase, roles), frame) in enumerate(zip(
+            transitions(anchor.steps, anchor.helper), frames, strict=True)):
+        require(type(frame) is Frame and frame.sealed is True, "unsealed")
+        exact(frame.phase, phase)
+        exact(frame.serial, i)
+        exact(frame.anchor, anchor)
+        bounded(frame.at, anchor.t0 + C.total_ns, "clock", now)
+        require(type(frame.members) is tuple and len(frame.members) <= C.total.tasks,
+                "task overflow")
+        require(all(type(m) is Member and type(m.task) is Task for m in frame.members),
+                "member format")
+        exact(tuple(m.task.role for m in frame.members), roles)
+        active = {}
+        tids = set()
+        for member in frame.members:
+            last_birth = check_member(member, active, previous, last_birth, frame.at)
+            require(member.task.tid not in tids, "duplicate tid")
+            tids.add(member.task.tid)
+            active[member.task.role] = member
+        account(frame)
+        if not roles:
+            exact((frame.admin.memory, frame.workload.memory), (0, 0))
+        if WRITER_ROLE not in active:
+            exact(frame.workload.memory, 0)
+        if phase == "prepare":
+            exact(frame.workload.populated, False)
+        departed = [m for name, m in previous.items() if name not in active]
+        exact(frame.exits, tuple(Exit(m.task, m.parent_birth, 0, True, True, True, True)
+                                 for m in departed))
+        if phase == "launch":
+            launch = active[LAUNCHER].task.birth
+        elif phase == "exchange":
+            ready = frame.at
+            require(ready - launch <= C.ready_ns, "READY")
+        elif phase == "drain":
+            drain = frame.at
+            require(drain - ready <= C.exchange_ns, "exchange")
+        elif phase == "tree-release":
+            require(frame.at - drain <= C.local_ns, "local cleanup")
+        elif phase == "publish-release":
+            require(frame.at < anchor.t0 + C.work_ns, "work expired")
+        elif phase == "W-empty":
+            require(frame.workload.memory == 0, "unreleased W")
+        previous, now = active, frame.at
+        last_birth = max(last_birth, now)
+
+
+def closure(anchor, frames, end, now):
+    require(type(end) is Closure, "closure")
+    exact(end.anchor, anchor)
+    absolute = anchor.t0 + C.total_ns
+    # Successful serial path: the end of publication is the normal stop trigger.
+    trigger = next(f.at for f in frames if f.phase == "publish-release")
+    require(type(end.causes) is tuple and end.causes, "missing trigger")
+    for event in end.causes:
+        bounded(event, absolute, "trigger time", anchor.t0)
+    require(min(end.causes) == trigger, "earlier stop")
+    bounded(end.takeover, frames[-2].at, "no handover", frames[-3].at)
+    exact((end.trigger, end.locked, end.stop_requested), (trigger, trigger, trigger))
+    deadline = min(trigger + C.cleanup_ns, absolute)
+    bounded(end.local_done, min(deadline, trigger + C.local_ns), "local stop", trigger)
+    bounded(end.completed, deadline, "late closure", max(end.local_done, frames[-1].at))
+    bounded(now, deadline, "expired receipt", end.completed)
+    if frames[-1].at >= deadline - C.reserve_ns or end.escalated is not None:
+        bounded(end.escalated, deadline - C.reserve_ns, "escalation", trigger)
+    exact(end.last_wait, frames[-1].exits[0])
+    exact(end.empty_objects, anchor.objects[2:])
+    # W and A leaves before A. General ancestors are retained.
+    exact(end.removed, tuple(anchor.objects[i] for i in (5, 3, 4, 2)))
+    require(end.outside is True and end.counters is True and end.readback is True
+            and end.fds_closed is True, "outside evidence")
+
+
+def channels(ledger, steps):
+    starts = 2*steps
+    exact((ledger.attempts, ledger.dispatches, ledger.commits, ledger.updates),
+          (steps, steps, steps, steps))
+    exact(ledger.outstanding, C.outstanding)
+    # This schedule has no probe phases. Unrepresented starts cannot spend the gap.
+    exact(ledger.probes, 0)
+    require(starts <= min(C.launches, C.integrated_starts, C.historical_starts), "starts")
+    for values, count, cap in ((ledger.frames, 4*steps, C.frame), (ledger.pipes, 3, C.pipe)):
+        require(type(values) is tuple and len(values) == count, "channel count")
+        for size in values:
+            bounded(size, cap, "channel bytes", 1)
+    require(type(ledger.transport) is tuple and len(ledger.transport) == starts, "reports")
+    for row in ledger.transport:
+        require(type(row) is tuple and len(row) == 6, "wire format")
+        for n, cap in zip(row, (C.frame, C.frame, C.frame, KIB, 1, 1)):
+            bounded(n, cap, "transport component")
+        require(min(row[:3]) > 0 and sum(row) <= C.transport, "transport")
+    require(sum(ledger.frames) <= 4*steps*C.frame and
+            sum(map(sum, ledger.transport)) <= starts*C.transport, "session wire")
+
+
+def budget(ledger, anchor):
+    steps = anchor.steps
+    require(type(ledger) is Ledger, "ledger")
+    channels(ledger, steps)
+    bounded(ledger.free_bytes, 2**63 - 1, "free bytes", C.free)
+    bounded(ledger.free_inodes, 2**63 - 1, "free inodes", C.free_inodes)
+    bounded(ledger.scratch_inode_cap, 2**63 - 1, "inode cap", 1)
+    bounded(ledger.scratch_inodes, ledger.scratch_inode_cap, "tmpfs inodes")
+    bounded(ledger.scratch_peak, C.scratch, "scratch peak")
+    bounded(ledger.scratch_largest, min(ledger.scratch_peak, C.scratch_file), "file peak")
+    require(type(ledger.operations) is tuple, "operation list")
+    slots = dict(inventory(steps))
+    admin = dict(C.admin_slots)
+    # Logical targets, not paths. All retries charged, no negative adjustment.
+    require(type(ledger.writes) is tuple, "write list")
+    spent = dict(A=0, stage=0, filters=0, sqlite=0, other=0)
+    retained = {}
+    for write in ledger.writes:
+        require(type(write) is Write and type(write.slot) is str
+                and write.charged_before is True, "unreserved write")
+        slot = write.slot
+        if slot in admin:
+            bucket = "A"
+        elif slot in ("db", "sidecar"):
+            bucket = "sqlite"
+        elif slot in slots or slot == "canary":
+            bucket = "other"
+        elif slot in ("stage", "filters"):
+            bucket = slot
+        else:
+            require(False, "unknown slot")
+        exact(write.owner, "A" if bucket == "A" else "W")
+        bounded(write.requested, C.write_ceiling, "write attempt", 1)
+        spent[bucket] += write.requested
+        if slot in ("stage", "filters", "canary"):
+            exact(write.retained, 0)
+            if slot == "canary":
+                require(slot not in retained and write.requested == C.canary, "canary")
+            elif slot == "filters":
+                bounded(write.requested, C.filter_bytes, "filter")
+        else:
+            bounded(write.retained, min(slots[slot], write.requested), "file cap")
+            if bucket != "sqlite":
+                require(slot not in retained, "duplicate slot")
+        if bucket == "sqlite":
+            bounded(write.requested, slots[slot], "single SQLite request")
+        retained[slot] = write.retained
+    targets = tuple(sorted(retained))
+    require(len(ledger.operations) == len(targets), "operation coverage")
+    for row, name in zip(ledger.operations, targets):
+        require(type(row) is tuple and len(row) == 4, "operation record")
+        exact(row[0], name)
+        for count, cap in zip(row[1:], anchor.operation_caps):
+            bounded(count, cap, "metadata/sync/delete attempts")
+    require(set(retained) == set(slots) | {"stage", "filters", "canary"}, "missing slot")
+    require(all(retained[slot] > 0 for slot in slots if slot != "sidecar"), "empty document")
+    exact(retained["sidecar"], 0)
+    require(sum(w.slot == "filters" for w in ledger.writes) == 2*steps, "filter count")
+    require(sum(w.slot == "stage" for w in ledger.writes) <= C.stage_files, "stage count")
+    require(ledger.writes[-1].slot == "final" and spent["A"] - ledger.writes[-1].requested
+            <= C.admin_writes - 4096, "final reserve")
+    for key, cap in (("A", C.admin_writes), ("stage", C.stage), ("filters", C.launches*C.filter_bytes),
+                     ("sqlite", C.sqlite), ("other", C.other_w)):
+        bounded(spent[key], cap, key)
+    require(sum(spent.values()) <= C.write_ceiling - C.locked, "locked reserve")
+    require(sum(retained.values()) + spent["stage"] + C.filter_bytes + C.canary
+            <= totals()["peak"], "temporary peak")
+
+
+def validate(expected, evidence, now_ns):
+    hierarchy(expected)
+    require(type(evidence) is Evidence, "missing evidence")
+    exact(evidence.origin, "fixture")
+    exact(evidence.anchor, expected)
+    budget(evidence.ledger, expected)
+    timeline(expected, evidence.frames)
+    stage_bytes = sum(w.requested for w in evidence.ledger.writes if w.slot == "stage")
+    for frame in evidence.frames:
+        require(frame.stage_charge <= stage_bytes, "stage accounting")
+        require(frame.workload.scratch <= evidence.ledger.scratch_peak and
+                frame.workload.largest_file <= evidence.ledger.scratch_largest, "scratch receipt")
+    require(evidence.frames[-1].admin.memory == evidence.frames[-1].workload.memory == 0,
+            "final charges")
+    closure(expected, evidence.frames, evidence.closure, now_ns)
+
+
+def assess(expected, evidence, now_ns):
+    try:
+        validate(expected, evidence, now_ns)
+    except (ValueError, TypeError, AttributeError, KeyError, IndexError):
+        return Status.HOLD
+    return Status.SYNTHETIC

@@ -1,0 +1,63 @@
+# EXP-01-SBC-07 · Development and Readiness Matrix
+
+**Owner-Prüfung · statischer Entwicklungsstand** · [Checkpoint](ECA-01-EXP-01-SBC-07-Dual-Domain-Integration-Development-Checkpoint-v0.1.0.md) · [Positivliste](ECA-01-EXP-01-SBC-07-Positive-File-List-v0.1.0.txt) · [Quellinventar](ECA-01-EXP-01-SBC-07-Source-Inventory-v0.1.0.sha256)
+
+Diese Matrix unterscheidet den Ergebnisstand der jeweiligen Fassung vom heutigen Freigabestatus. Für operative Entscheidungen bleibt der abgesicherte historische Basispfad maßgeblich. Alle Zeiten in den folgenden Tabellen sind berichtete Laufzeiten einzelner früherer Prüfungen.
+
+## 1. Entscheidungskette und aktuelle Lesart
+
+| Quelle | Bindung | Was der Befund trägt |
+|---|---|---|
+| [F06-Dual-Domain-Resource-and-Trust-Profile-Revision](ECA-01-EXP-01-MDP01-F06-Dual-Domain-Resource-and-Trust-Profile-Revision-v0.1.0.md) | Revision der Ressourcen- und Vertrauensgrenzen | Profilstudie A/B/C. Der damalige offene SBC-06-Bezug steht weiterhin im Urbericht. |
+| [F06-R01-Owner-Profile-Acceptance-and-Source-Binding](ECA-01-EXP-01-MDP01-F06-R01-Owner-Profile-Acceptance-and-Source-Binding-v0.1.0.md) | Quellabgleich und Annahme der Variante C | Der nachträgliche Abgleich schloss die Quellenbedingung für die prospektive Entwicklung. Das reale Ziel bleibt ungeprüft. Historische Wahl, keine neue Einmalzulassung. |
+| [F06-R02-Dual-Domain-Implementation-Delta-and-Integration-Plan](ECA-01-EXP-01-MDP01-F06-R02-Dual-Domain-Implementation-Delta-and-Integration-Plan-v0.1.0.md) | Plan, Eintrittsbedingungen §4 und Pakete §5 | Ein Entwicklungsstand aus A–D. Der nächste Zielvertrag verlangt eine eigenständige Entscheidung. |
+
+**Profil C.** A erlaubt sechs Tasks bei 128 MiB und 25 % CPU. Darin liegen fünf Steuerplätze mit 96 MiB und 15 % und genau ein Rückfallplatz mit 32 MiB und 10 %. W erlaubt fünf Tasks bei 256 MiB und 75 %. Gesamtgrenzen 11 Tasks einschließlich Threads, 384 MiB und ein Kernäquivalent. VA ab Geburt je A 128 MiB, W-Host 256 MiB und F02 128 MiB, konservativ 2.048 MiB. Swap, Zswap und Burst null. Die 128 MiB Schreibrahmen enthalten sechs MiB gesperrte Reserve. Das engere Profil der historischen Kandidaten gilt weiter. Gemeinsames BOOTTIME-t0, 120 s Arbeit inklusive Nachaudit, maximal 60 s Abschluss, 180 s insgesamt. Frühester Anlass a sperrt weitere Arbeit. D = min(a + 60 s, t0 + 180 s), bei Resten Eskalation spätestens D−5 s. Die frühere Acht-Task-Probe P2 und SCP01 bleiben eigenständige gesperrte Verträge.
+
+## 2. Vier positive Qualifikationsläufe
+
+| Paket und historischer Bericht | Vertrag | Komponentenbefund | Laufzeit | Grenze der Bestätigung |
+|---|---|---|---:|---|
+| F06-R03-A · [F06-R03-A-Dual-Domain-Resource-Contract-Implementation-and-Synthetic-Qualification](ECA-01-EXP-01-MDP01-F06-R03-A-Dual-Domain-Resource-Contract-Implementation-and-Synthetic-Qualification-v0.1.0-Nachtrag.md) | Ressourcenvertrag | **SYNTHETIC PASS · 20/20** | 1,376 s | 15 Profilmethoden plus 5 gezielte Methoden im Nachtrag. Lokale Listen und Quelltextstruktur geprüft. |
+| F06-R03-B · [F06-R03-B-Dual-Domain-Admission-and-Evidence-Integration](ECA-01-EXP-01-MDP01-F06-R03-B-Dual-Domain-Admission-and-Evidence-Integration-v0.1.0.md) | Zulassungs- und Evidenzintegration | **SYNTHETIC PASS · 28/28** | 22,833 s | Korrigierter Snapshot-Adapter. Die 28 OK-Zuordnungen des Berichts passen zu den 28 Methodennamen der gebundenen Fassung. |
+| F06-R03-C-R01 · [F06-R03-C-R01-Controlled-Synthetic-Requalification](ECA-01-EXP-01-MDP01-F06-R03-C-R01-Controlled-Synthetic-Requalification-v0.1.0.md) | Synthetischer Übergabevertrag | **SYNTHETIC PASS · 10/10** | 25,172 s | Dieselbe C-Implementierung unter korrigierter Vorbereitung. Zehn OK-Zeilen und Methodennamen stimmen. |
+| F06-R03-D-R03 · [F06-R03-D-R03-Synthetic-Qualification-Driver-Correction-and-Requalification](ECA-01-EXP-01-MDP01-F06-R03-D-R03-Synthetic-Qualification-Driver-Correction-and-Requalification-v0.1.0.md) | Synthetische Gesamtintegration | **SYNTHETIC INTEGRATION PASS · 19/19** | 18,542 s | Ein serieller Lauf, Exit 0 laut Bericht, synthetische B2-Annahme, 13 D- und sechs Budgetmethoden. Zeit, Namen, Gesamtzahl und OK mit dem hashgebundenen Protokoll abgeglichen. |
+
+**20 + 28 + 10 + 19 = 77** bestandene Methoden in vier getrennten Läufen. Das ist keine gemeinsame Regression, keine Anzahl unabhängiger Versuche und kein Maß für Lernerfolg. Die 13 D-Methoden sind in 19 enthalten. R02 und frühere Teilstände erhöhen die Summe nicht.
+
+Die Rohprotokolle der Komponentenläufe A, B und C-R01 sind im Übergabestand nicht eigenständig als vollständige, separat berichtsgebundene Beweiskette verfügbar. Die Berichte, Methodenzuordnungen und original gebundenen Quellen stützen die Zählung. Der Zusatzbefund von C-R01 dokumentiert die Rücklesung der privaten Fixture. Seine Beobachtungszeit ist in der berichteten Dauer enthalten. Die Methodenprüfung von SBC-07 war statisch.
+
+## 3. Frühere Sperren bleiben erhalten
+
+| Historischer Stand | Nachgewiesene Abweichung | Reichweite der späteren Fassung |
+|---|---|---|
+| [F06-R03-A-Dual-Domain-Resource-Contract-Implementation-and-Synthetic-Qualification](ECA-01-EXP-01-MDP01-F06-R03-A-Dual-Domain-Resource-Contract-Implementation-and-Synthetic-Qualification-v0.1.0.md) und [F06-R03-A-Dual-Domain-Resource-Contract-Implementation-and-Synthetic-Qualification](ECA-01-EXP-01-MDP01-F06-R03-A-Dual-Domain-Resource-Contract-Implementation-and-Synthetic-Qualification-v0.1.0-Nachtrag.md) | A hatte Vorstufen 13/13 und 15/15. Eine Überschreibung des bestehenden Manifests durch Namenskollision wurde rückgängig gemacht. Ausgangshash und rekonstruierte Originalfassung stimmen. Die Suche nach Interpreter und privatem Stand hatte im primären Bestand Grenzen. | Das ursprüngliche Manifest und das Delta bleiben einzeln gebunden. Die Rekonstruktion dokumentiert keine lückenlose Verwahrung während der Überschreibung. |
+| B, erster Lauf | FAIL nach 18,797 s. 18 OK, neun ERROR und ein FAIL. Die kopierte globale Snapshot-Bindung lieferte fehlende Originalevidenz. Beim geänderten Operator fehlte der erwartete Abschlussanker. Sperre und separate Korrekturentscheidung. | Der gemeinsame Namensraum mit Identitätsprüfung bestand den Folgelauf. Eigene Import- und Hilfsfehler aus der Vorbereitung bleiben im B-Bericht. Eine separate unveränderte Erstimplementierung ist über die korrigierte Positivliste nicht nachgewiesen. |
+| [F06-R03-C-Dual-Domain-Birth-Time-Admission-and-Independent-Stop-Integration](ECA-01-EXP-01-MDP01-F06-R03-C-Dual-Domain-Birth-Time-Admission-and-Independent-Stop-Integration-v0.1.0.md) | FAIL/HOLD, 1,826 s, sechs OK, ERROR in test_handoff und drei offen. Die vorgeschriebene umask 077 fehlte vor und beim Lauf. Die geerbte Maske 0002 ergibt rechnerisch 0664. Der damalige Dateimodus wurde vor der Bereinigung nicht gemessen. R06 verweigerte den Beleg. | Bei C-R01 wurden 0077, 0700 und 0600 tatsächlich bestätigt. Diese Messung gilt nur für die spätere Fixture. |
+| [F06-R03-D-Dual-Domain-Synthetic-Integration-Qualification](ECA-01-EXP-01-MDP01-F06-R03-D-Dual-Domain-Synthetic-Integration-Qualification-v0.1.0.md) | FAIL/HOLD nach 2,056 s. Zwei OK, ein ERROR, zehn offen. Der Adapter las slots vor Initialisierung. In der separaten Vorprüfung wurden zunächst irrtümlich 14 Methoden angenommen. | D-R01 band vor dem ersten Frame. Der erste Abbruch bleibt dokumentiert. |
+| [F06-R03-D-R01-Dual-Domain-Synthetic-Integration-Qualification](ECA-01-EXP-01-MDP01-F06-R03-D-R01-Dual-Domain-Synthetic-Integration-Qualification-v0.1.0.md) | FAIL/HOLD nach 2,091 s. Zwei OK, ein ERROR, zehn offen. Vor reserve-storage verwirft der ursprüngliche Hook im Vergleichskonto fünf bereits berechnete Vorbereitungen. | D-R02 prüfte den historischen Rechenbefund in eigener Fixture. 5 × 262.144 B = 1.310.720 B. Rest 65.798.144 B. Der damalige R01-Saldo bleibt abgeleitet. |
+| [F06-R03-D-R02-Cumulative-Resource-Accounting-Integration-Correction-and-Synthetic-Requalification](ECA-01-EXP-01-MDP01-F06-R03-D-R02-Cumulative-Resource-Accounting-Integration-Correction-and-Synthetic-Requalification-v0.1.0.md) | FAIL/HOLD nach 17,184 s. 16 OK, ein FAIL, zwei offen. Die Löschung mit Gegenbuchung sperrte. test_erased erwartete die falsche Ausnahmeklasse. Nach dem Ergebnis folgte ein NameError wegen des fehlenden sys-Imports. | D-R03 bindet den spezifischen HOLD-Typ und Fehlergrund und korrigiert den Treiberausstieg. Unveränderter R02-Adapter. Erst der separate R03-Lauf schloss auch test_credit und test_cumulative ein. |
+
+### Belegstärke
+
+Die vier in den D-Berichten gebundenen privaten Laufprotokolle und die drei dort referenzierten Metadateninventare wurden außerhalb des Prüf-Trees lesend gegen SHA-256 geprüft. Im D-R03-Protokoll stimmen alle 19 unterschiedlichen Namen mit Bericht und Textstand überein. Beobachtet wurden im damaligen Protokoll 65.798.144 B vor reserve-storage und 58.982.400 B vor finish. Ein zusätzlicher beobachteter Betriebssystem-Exitbeleg ist aus dem unittest-Text allein nicht ableitbar. Exit 0 steht im gebundenen Ergebnisbericht. Die positive Methode test_chain prüft die synthetische B2-Entscheidung und die nachgelagerte Kontrolle. Das temporäre Annahmedokument selbst steht für eine erneute unabhängige Verwahrungsprüfung nicht zur Verfügung.
+
+Die acht festen Präfixe und 16 Nachrichtenaustausche stützen genau ein Update je bestätigtem Commit. Die sechs Zusatzfälle betreffen die frühe Reserve, Rücksetzung, doppelte Belastung, gelöschte Belastung mit Gegenbuchung, unzulässige Freigabe und Drift um ein Byte. Die fortlaufende Buchung bleibt bei B. Die 31 Einheiten in 22 belasteten Gattern sind Vertragsgrößen. Eine Messung auf Kernel- oder Blockebene steht aus.
+
+## 4. Noch zu belegende Betriebsgrenzen
+
+| Abschnitt | Tatsächliche Eigenschaft | Entscheidung und fehlender Nachweis |
+|---|---|---|
+| G0–G1 | Debian-Ressourcendurchsetzung | **NOT QUALIFIED**. Wirksame Controller beider Domänen ab t0, Eigentum, Generation, Vorfahrenlast, Controllervererbung, Taskvollständigkeit und OOM-Isolation. |
+| G2–G6 | Begrenzte Prozessgeburt | **NOT QUALIFIED**. Direkte Zielzuordnung ab erster Taskerzeugung, Platzierung aller Fehl- und Helferzweige, CPU, Initialabbild, Adressraumgrenzen vor erstem Mapping, tatsächliche Eltern, PTY, FD-Isolation und Kernel-Schreibbudget. Nachträgliche Migration bleibt unzureichend. |
+| G7–G8 | Unabhängiger Rückfallstopp | **NOT QUALIFIED**. Eigenständiges gehaltenes Gruppenrecht ohne Helfergeburt, atomare Sperre, Reaktion unter Last und blockiertem I/O, rechtzeitige Zustellung, Eskalation und rekursive W-Leerheit. Auch Audit und Publikation benötigen reale serielle Nachweise. |
+| G9–G10 | Äußerer Zielsystemabschluss | **NOT QUALIFIED**. Letzter unabhängiger Wait, EOF, Reaping, Übergabe, Zähler, Rückbau und Rücklesung, Objektkontinuität sowie dauerhafte B2-Belege. |
+| Paket E | Zielsystem | **BLOCKED – SEPARATE QUALIFICATION REQUIRED**. F06-R02 §4 verlangt unabhängige Belege für alle Eintrittsbedingungen, einen eigenen begrenzten Zielvertrag und gesonderte Owner-Entscheidungen. |
+| Operativer Start | Gesamtkette | **BLOCKED**. Die synthetische B2-Annahme ersetzt weder echte Owner-Antwort noch Einmalzulassung, Ressourcen- oder Außenbeleg. |
+| SBC-07 | Entwicklungscheckpoint | **PREPARED FOR OWNER REVIEW**. Die Entscheidung betrifft ausschließlich die vorgelegten Publikationsbytes. |
+
+Die B2-C1-Akzeptanz betrifft nur das im lokalen Vertrauensprofil akzeptierte letzte Zeitfenster zwischen vollständiger erfolgreicher Evidenzprüfung und endgültiger Abschlussannahme. Vor und nach Antwort gilt die identische, vollständig geprüfte Belegmenge. Keine Neubindung. C1 gilt weder für die Ressourcenüberwachung und den Stopp noch für Journalintegrität, Sperrwirkung, Exit, Veröffentlichung, Replay oder Rückbau. Das verbleibende Zeitfenster liefert keine atomare Verwahrungsgarantie. Alle C2- und weiteren B2-Anforderungen bleiben erhalten.
+
+P1 PASS gilt nur für die leere administrative Slice. Der fehlende Ziel-HEAD, die unvollständige Rückbauzeile und der fehlende unabhängige Lastzeuge bleiben offen. P2 und SCP01 bleiben eigene gesperrte Profile. Die beiden P2-Chatrekonstruktionen belegen die verfügbaren Bytes. Die erste Übermittlung ist nicht unabhängig belegt. R08-B01-R01 bleibt mittelbar und sein Status UNDETERMINED. F05 bleibt nach acht Schritten mit Audit-Exit 2 auf HOLD. Fehlende Originale und Archivierungsgrenzen der früheren Checkpoints, die fünf SBC-02-Bezüge und die Trennung zwischen B01-Original und redigierter Prüffassung gelten fort.
+
+**EXP-G02 HOLD · EXP-G03 NOT AUTHORIZED · PRQ-10 HOLD-NOT-AUTHORIZED.** Der operative Stand bleibt gesperrt. Paket E, Lernbetrieb, Abschlusslauf, Exploration und Pilot sind nicht Teil dieses Checkpoints.

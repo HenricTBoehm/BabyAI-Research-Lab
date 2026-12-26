@@ -1,0 +1,36 @@
+SBC-07 · STATISCHE LESEFASSUNG · KEIN AUSFÜHRUNGSPFAD
+Historische Quelle qualification.py · technische Durchsicht des Offline-Modells.
+Quellenpins beziehen sich auf die historische Fassung. Keine Zulassung und kein Startrecht.
+
+"""Strict offline entry point for package A."""
+from typing import Never
+
+from ..exp01_mdp01_f05_r04_r08_b01.contract import Status, require
+from .adapter import validate
+from .contract import Anchor, Evidence, PROFILE_SHA
+
+APPROVED = "31275955773d7be934c9e4e95dc7e5e7113d47ed2209ae89bfc7b2618a76e534"
+
+
+def assess(expected: Anchor, evidence: Evidence, now_ns: int) -> Status:
+    try:
+        require(PROFILE_SHA == APPROVED, "profile drift")
+        validate(expected, evidence, now_ns)
+        require(max(evidence.closure.causes) <= evidence.closure.completed,
+                "future event in closed evidence")
+        for before, after in zip(evidence.frames, evidence.frames[1:]):
+            prior = {m.task.birth: m.cpu_ns for m in before.members}
+            for member in after.members:
+                if member.task.birth in prior:
+                    elapsed = after.at - before.at
+                    require(member.cpu_ns - prior[member.task.birth] <= elapsed,
+                            "single task CPU exceeds elapsed time")
+        final = evidence.ledger.writes[-1]
+        require(final.requested == final.retained, "incomplete final write")
+    except (ValueError, TypeError, AttributeError, KeyError, IndexError):
+        return Status.HOLD
+    return Status.SYNTHETIC
+
+
+def operational_start() -> Never:
+    raise PermissionError("BLOCKED")

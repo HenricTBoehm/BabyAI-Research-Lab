@@ -1,0 +1,141 @@
+SBC-07 · STATISCHE LESEFASSUNG · KEIN AUSFÜHRUNGSPFAD
+Historische Quelle test_candidate.py · technische Durchsicht des Offline-Modells.
+Quellenpins beziehen sich auf die historische Fassung. Keine Zulassung und kein Startrecht.
+Lokaler Fixture-Pfad durch abstrakte Bezeichnung ersetzt.
+
+"""Only package C vectors, no historical test imports."""
+from dataclasses import replace
+from tempfile import TemporaryDirectory
+import unittest
+
+from .contract import (Candidate, Interlock, Intervention, Cause, C, OUTSIDE,
+                       a, synthetic, schedule, verify, operational_start)
+from ..exp01_mdp01_f06_r03_b.history import sha
+
+
+def confirm(challenge):
+    return b"CONFIRM " + sha(challenge).encode()
+
+
+class Chain(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.anchor = synthetic.binding(8, True)
+        cls.plan = synthetic.receipt(cls.anchor)
+        cls.proof = schedule(cls.anchor)
+
+    def reject(self, **changes):
+        with self.assertRaises(ValueError):
+            verify(self.anchor, self.plan, replace(self.proof, **changes))
+
+    def test_birth(self):
+        verify(self.anchor, self.plan, self.proof)
+        self.assertEqual(len(self.proof.births), len(self.proof.waits))
+        self.assertTrue(any(f.workload.tasks == 5 and f.admin.tasks == 6 and
+                            f.fallback.tasks == 1 for f in self.plan.frames))
+
+    def test_gate(self):
+        first, *rest = self.proof.births
+        for key, value in dict(branch="migration", placed=False, mapped_checked=False,
+                               immutable=False, reserved_at=first.member.task.birth,
+                               parent_alive=False, descriptors=("bus",), image=("fallback",),
+                               target=self.anchor.objects[-1], serial=True).items():
+            with self.subTest(key=key):
+                self.reject(births=(replace(first, **{key: value}), *rest))
+        self.reject(births=tuple(rest))
+        self.reject(births=(*rest, first, first))
+        self.reject(holders=self.proof.holders[:1])
+
+    def test_member(self):
+        birth = self.proof.births[2]
+        for key, value in dict(initial_bytes=C.admin_va+1, parent_birth=0,
+                               prebound=False, inherited=False, domain="W",
+                               task=replace(birth.member.task, hard_as=C.admin_va+1)).items():
+            with self.subTest(key=key):
+                changed = replace(birth, member=replace(birth.member, **{key: value}))
+                self.reject(births=self.proof.births[:2]+(changed,)+self.proof.births[3:])
+
+    def test_capacity(self):
+        frames = self.plan.frames
+        full = next(f for f in frames if f.workload.tasks == 5)
+        for key, value in dict(tasks=6, memory=C.workload.memory+1).items():
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                altered = replace(full, workload=replace(full.workload, **{key: value}))
+                verify(self.anchor, replace(self.plan, frames=tuple(
+                    altered if f is full else f for f in frames)), self.proof)
+        obj = self.anchor.objects[-1]
+        for node in (replace(obj, generation="f"*64),
+                     replace(obj, limit=replace(obj.limit, quota_us=75001))):
+            self.reject(anchor=replace(self.anchor, objects=(*self.anchor.objects[:-1], node)))
+        self.reject(anchor=replace(self.anchor, t0=self.anchor.t0+1))
+
+    def test_wait(self):
+        at, record, owner, channels = self.proof.waits[-1]
+        for key, value in dict(pidfd=False, waited=False, eof=False,
+                               released=False, status=1).items():
+            with self.subTest(key=key):
+                self.reject(waits=(*self.proof.waits[:-1],
+                                   (at, replace(record, **{key: value}), owner, channels)))
+        self.reject(waits=self.proof.waits[:-1])
+        self.reject(outside=a.OBSERVER)
+        self.reject(secured=False)
+        self.reject(empty_w=(at, self.anchor.objects[2], self.proof.empty_w[-1]))
+        self.reject(empty_w=(*self.proof.empty_w[:2], replace(self.proof.empty_w[-1], tasks=1)))
+        self.reject(closure=replace(self.proof.closure, outside=False))
+
+    def test_fallback(self):
+        for cause in Cause:
+            with self.subTest(cause=cause):
+                guard = Interlock(self.anchor)
+                start = self.anchor.t0 + C.work_ns
+                guard.signal(cause, start)
+                guard.signal(Cause.REVOKED, start+1)
+                deadline = start + C.cleanup_ns
+                source = OUTSIDE if cause is Cause.OBSERVER else a.STOP
+                action = Intervention(source, self.anchor.objects[-1], start, start+1,
+                                      deadline-C.reserve_ns, deadline, self.anchor)
+                self.assertIn("HOLD", guard.confirm(action))
+                for attrs in (dict(channel="lost"), dict(scope="single"), dict(extra_tasks=1), dict(delivered=None),
+                              dict(escalated=None), dict(escalated=deadline-C.reserve_ns+1),
+                              dict(empty_at=deadline+1), dict(source=a.SUPERVISOR),
+                              dict(target=self.anchor.objects[2])):
+                    with self.assertRaises(ValueError):
+                        guard.confirm(replace(action, **attrs))
+                with self.assertRaises(ValueError):
+                    guard.permit(start)
+
+    def test_earliest(self):
+        guard = Interlock(self.anchor)
+        t = self.anchor.t0
+        guard.signal(Cause.WRITER_IO, t+10)
+        guard.signal(Cause.OWNER, t+2)
+        self.assertEqual(guard.first, t+2)
+        with self.assertRaises(ValueError):
+            guard.confirm(Intervention(a.STOP, self.anchor.objects[-1], t+2, t+3,
+                                       t+4, t+10+C.cleanup_ns, self.anchor))
+        with self.assertRaises(ValueError):
+            Interlock(self.anchor).permit(t+C.work_ns)
+
+    def test_blocked(self):
+        with self.assertRaises(PermissionError):
+            operational_start()
+
+    def test_interrupted(self):
+        for event in ("consume", "prepare", "dispatch", "committed", "update"):
+            with self.subTest(event=event), TemporaryDirectory(dir="[privates flüchtiges Prüfmedium]") as root:
+                run = Candidate(root, {event: Cause.REVOKED})
+                self.assertEqual(run.execute(confirm), "HOLD")
+                self.assertIsInstance(run.error, ValueError)
+                self.assertIn("interrupted transition", str(run.error))
+                self.assertEqual(run.updates, 0)
+                self.assertFalse((run.root / "decision").exists())
+                self.assertEqual(run.execute(confirm), "HOLD")
+
+    def test_handoff(self):
+        with TemporaryDirectory(dir="[privates flüchtiges Prüfmedium]") as root:
+            run = Candidate(root)
+            if run.execute(confirm) != run.b2.ACCEPTED:
+                raise run.error
+            self.assertTrue(run.finished and run.observer.review())
+            self.assertEqual(run.updates, 8)
+            self.assertEqual(run.execute(confirm), "HOLD")

@@ -1,0 +1,89 @@
+SBC-07 · STATISCHE LESEFASSUNG · KEIN AUSFÜHRUNGSPFAD
+Historische Quelle synthetic.py · technische Durchsicht des Offline-Modells.
+Quellenpins beziehen sich auf die historische Fassung. Keine Zulassung und kein Startrecht.
+
+"""Pure fixture data. No process, clock, file, random or target access."""
+from .contract import (
+    Anchor, C, Closure, CONTROL, ENTRY, Evidence, Exit, FALLBACK, Frame, HELPER,
+    Ledger, Member, OBSERVER, Object, RUN, SANDBOX, SECOND, STAGE, STOP, SUPERVISOR,
+    Task, Usage, WORKLOAD, WRITER_ROLE, Write, inventory, leaf, limits, transitions,
+)
+
+
+def token(n):
+    return f"{n:064x}"
+
+
+def binding(steps=1, helper=False):
+    nodes = tuple(Object(name, parent, 100+i, token(20+i), cap)
+                  for i, (name, parent, cap) in enumerate((
+                      ("root", 0, C.total), ("session", 100, C.total),
+                      ("A", 101, C.admin), (CONTROL, 102, C.control),
+                      (FALLBACK, 102, C.fallback), (WORKLOAD, 101, C.workload))))
+    return Anchor(token(1), token(2), token(3), token(4), token(5), 7, SECOND, nodes,
+                  steps, helper, (4, 3, 1))
+
+
+def ledger(steps):
+    writes = [Write("stage", C.stage, 0, "W"), Write("canary", C.canary, 0, "W")]
+    writes.extend(Write("filters", C.filter_bytes, 0, "W") for _ in range(2*steps))
+    admin = dict(C.admin_slots)
+    for slot, size in inventory(steps):
+        if slot != "final":
+            writes.append(Write(slot, size, 0 if slot == "sidecar" else size,
+                                "A" if slot in admin else "W"))
+    writes.append(Write("final", 4096, 4096, "A"))
+    ops = tuple((name, 1, 1, 0) for name in sorted({w.slot for w in writes}))
+    return Ledger(tuple(writes), C.free, C.free_inodes, 256, 256, C.scratch, C.scratch_file,
+                  (2048,)*(4*steps), (4096,)*3, ((2048, 2048, 2048, 1024, 1, 1),)*(2*steps),
+                  ops, attempts=steps, dispatches=steps, commits=steps, updates=steps)
+
+
+def trace(anchor):
+    parents = {OBSERVER: None, STOP: None, ENTRY: OBSERVER, RUN: ENTRY, SUPERVISOR: RUN,
+               WRITER_ROLE: SUPERVISOR, "close": ENTRY, HELPER: OBSERVER,
+               "audit": SUPERVISOR, "publisher": SUPERVISOR}
+    for path in (STAGE, SANDBOX):
+        parent = WRITER_ROLE
+        for role in path:
+            parents[role] = parent
+            parent = role
+
+    active = {}
+    tid = 900
+    for i, (phase, roles) in enumerate(transitions(anchor.steps, anchor.helper)):
+        at = anchor.t0 + (i + 1)*10_000_000
+        exits = []
+        for role in tuple(active):
+            if role not in roles:
+                old = active.pop(role)
+                exits.append(Exit(old.task, old.parent_birth, 0, True, True, True, True))
+        for role in roles:
+            if role not in active:
+                tid += 1
+                parent = parents[role]
+                birth = active[parent].task.birth if parent else 0
+                va, cpu = limits(role)
+                task = Task(role, tid, tid, at, va, va)
+                active[role] = Member(task, leaf(role), birth, va, cpu, 0)
+        members = tuple(active[role] for role in roles)
+
+        def sample(domain, cap):
+            count = sum(m.domain == domain for m in members)
+            return Usage(count, cap.memory if count else 0, bool(count))
+
+        a = sample(CONTROL, C.control)
+        f = sample(FALLBACK, C.fallback)
+        w = sample(WORKLOAD, C.workload)
+        admin = Usage(a.tasks + f.tasks, a.memory + f.memory, bool(a.tasks + f.tasks))
+        yield Frame(phase, anchor, at, members, tuple(exits), a, f, w, admin, i)
+
+
+def receipt(anchor):
+    frames = tuple(trace(anchor))
+    trigger = next(f.at for f in frames if f.phase == "publish-release")
+    objects = anchor.objects
+    end = Closure(anchor, trigger, trigger, trigger, None, frames[-1].at, frames[-1].at,
+                  frames[-1].exits[0], objects[2:], (objects[5], objects[3], objects[4], objects[2]),
+                  True, True, True, True, frames[-3].at, (trigger,))
+    return Evidence(anchor, frames, ledger(anchor.steps), end)

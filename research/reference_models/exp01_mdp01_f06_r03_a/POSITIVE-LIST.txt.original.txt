@@ -1,0 +1,7 @@
+research/ECA-01-EXP-01-MDP01-F06-R03-A-Dual-Domain-Resource-Contract-Implementation-and-Synthetic-Qualification-v0.1.0.md
+research/reference_models/exp01_mdp01_f06_r03_a/POSITIVE-LIST.txt
+research/reference_models/exp01_mdp01_f06_r03_a/SHA256SUMS
+research/reference_models/exp01_mdp01_f06_r03_a/adapter.py
+research/reference_models/exp01_mdp01_f06_r03_a/contract.py
+research/reference_models/exp01_mdp01_f06_r03_a/synthetic.py
+research/reference_models/exp01_mdp01_f06_r03_a/test_profile.py

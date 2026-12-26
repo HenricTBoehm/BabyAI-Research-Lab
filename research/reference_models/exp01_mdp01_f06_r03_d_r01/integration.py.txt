@@ -1,0 +1,25 @@
+SBC-07 · STATISCHE LESEFASSUNG · KEIN AUSFÜHRUNGSPFAD
+Historische Quelle integration.py · technische Durchsicht des Offline-Modells.
+Quellenpins beziehen sich auf die historische Fassung. Keine Zulassung und kein Startrecht.
+
+"""D-R01 binds the comparison values before B's first gated frame."""
+from ..exp01_mdp01_f06_r03_d.integration import (
+    Session as Original, a, b, c, decision, operational_start,
+)
+
+
+class Session(Original):
+    def __init__(self, root):
+        super().__init__(root)
+        # Compare B's live reservation against the pinned plan, including writer entry.
+        writes = self.admitted_plan.ledger.writes
+        limits = {write.slot: write.requested for write in writes}
+        self.slots = tuple(sorted(limits.items()))
+        self.allowance = a.C.sqlite
+
+    def _handoff(self, run, name):
+        if name == "reserve-storage":
+            # The original hook takes a new snapshot here. Reject drift first.
+            c.exact(tuple(sorted(self.cap.items())), self.slots)
+            c.exact(self.sql_left, self.allowance)
+        super()._handoff(run, name)

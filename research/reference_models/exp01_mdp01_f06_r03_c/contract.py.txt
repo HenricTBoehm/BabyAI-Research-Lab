@@ -1,0 +1,225 @@
+SBC-07 · STATISCHE LESEFASSUNG · KEIN AUSFÜHRUNGSPFAD
+Historische Quelle contract.py · technische Durchsicht des Offline-Modells.
+Quellenpins beziehen sich auf die historische Fassung. Keine Zulassung und kein Startrecht.
+
+"""One fixed synthetic B fixture. No target adapter or OS process operations."""
+from dataclasses import dataclass
+from enum import Enum, auto
+
+from ..exp01_mdp01_f06_r03_a import contract as a, qualification, synthetic
+from ..exp01_mdp01_f06_r03_a.adapter import exact, require
+from ..exp01_mdp01_f06_r03_b.continuity import Attempt
+
+C = a.C
+OUTSIDE = "host-reaper"
+RIGHTS = {
+    a.OBSERVER: ("pty-master", "W-stop", "entry-wait", "B2"),
+    a.STOP: ("W-stop", "revoke", "timer"),
+    a.ENTRY: ("pty-slave", "run-wait", "result"),
+    a.RUN: ("consume", "stop-rx", "capture", "private-log"),
+    a.SUPERVISOR: ("stdout", "stderr", "phase-read", "abort"),
+    a.WRITER_ROLE: ("phase-write", "db", "journal", "sandbox-pipes"),
+    "audit": ("phase-write", "primary-read", "audit-slot"),
+    "publisher": ("phase-write", "verified-report", "closure-slot"),
+    "close": ("result", "pty-slave"),
+    a.HELPER: ("measurement",),
+    **{r: ("stage-pipe",) for r in a.STAGE},
+    **{r: ("stdin", "stdout", "stderr", "filter-setup") for r in a.SANDBOX[:-1]},
+    a.SANDBOX[-1]: ("stdin", "stdout", "stderr"),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Birth:
+    serial: int
+    member: a.Member
+    target: a.Object
+    image: tuple
+    descriptors: tuple
+    reserved_at: int
+    branch: str = "direct"
+    mapped_checked: bool = True
+    immutable: bool = True
+    placed: bool = True
+    parent_alive: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class Witness:
+    anchor: a.Anchor
+    outside: str
+    armed_at: int
+    holders: tuple
+    births: tuple[Birth, ...]
+    waits: tuple
+    empty_w: tuple
+    closure: a.Closure
+    secured: bool = True
+
+
+def schedule(anchor):
+    """Pinned B variant. The expected parent and birth times come from A."""
+    frames = tuple(synthetic.trace(anchor))
+    objects = {node.name: node for node in anchor.objects}
+    births, waits = [], []
+    previous = anchor.t0
+    for frame in frames:
+        for member in frame.members:
+            task = member.task
+            if task.birth != frame.at:
+                continue
+            role = task.role
+            image = {a.ENTRY: ("bash", "R06/entry.bash"),
+                     a.LAUNCHER: ("unshare", "bubblewrap")}.get(role, (role,))
+            births.append(Birth(frame.serial, member, objects[member.domain],
+                                (anchor.source, image), RIGHTS[role], previous))
+        for exit_record in frame.exits:
+            waits.append((frame.at, exit_record, exit_record.reaper_birth or OUTSIDE,
+                          RIGHTS[exit_record.task.role]))
+        if frame.phase == "W-empty":
+            empty = (frame.at, objects[a.WORKLOAD], frame.workload)
+        previous = frame.at
+    holders = tuple((birth.member.task, objects[a.WORKLOAD]) for birth in births[:2])
+    return Witness(anchor, OUTSIDE, anchor.t0 - 1, holders, tuple(births),
+                   tuple(waits), empty, synthetic.receipt(anchor).closure)
+
+
+def verify(anchor, plan, proof):
+    require(type(anchor) is a.Anchor and anchor.steps == C.integrated_steps
+            and anchor.helper is True, "unsupported B topology")
+    require(qualification.assess(anchor, plan, plan.closure.completed)
+            is qualification.Status.SYNTHETIC, "A HOLD")
+    expected = schedule(anchor)
+    exact(proof, expected)
+    exact(plan.frames, tuple(synthetic.trace(anchor)))
+    exact(plan.closure, proof.closure)
+
+
+class Cause(Enum):
+    COORDINATOR = auto()
+    OBSERVER = auto()
+    WRITER_IO = auto()
+    FULL = auto()
+    FD_LOST = auto()
+    FD_CONFLICT = auto()
+    OWNER = auto()
+    REVOKED = auto()
+    WORK_LIMIT = auto()
+    CLEANUP_LIMIT = auto()
+    END = auto()
+
+
+@dataclass(frozen=True, slots=True)
+class Intervention:
+    source: str
+    target: a.Object
+    requested: int
+    delivered: int
+    escalated: int | None
+    empty_at: int
+    anchor: a.Anchor
+    channel: str = "held-group-stop"
+    scope: str = "recursive"
+    extra_tasks: int = 0
+
+
+class Interlock:
+    def __init__(self, anchor):
+        self.anchor = anchor
+        self.first = None
+        self.source = a.STOP
+
+    def signal(self, cause, at):
+        # Even malformed notifications latch the denial before validation.
+        old = self.first
+        self.first = self.anchor.t0
+        require(type(cause) is Cause and type(at) is int and at >= self.anchor.t0,
+                "invalid trigger")
+        if cause is Cause.OBSERVER:
+            self.source = OUTSIDE
+        self.first = min(at, self.anchor.t0 + C.work_ns, old if old is not None else at)
+
+    def permit(self, at):
+        if type(at) is not int or not self.anchor.t0 <= at < self.anchor.t0 + C.work_ns:
+            self.signal(Cause.WORK_LIMIT, self.anchor.t0 + C.work_ns)
+        require(self.first is None, "latched HOLD")
+
+    def confirm(self, action):
+        require(self.first is not None and type(action) is Intervention, "no stop")
+        deadline = min(self.first + C.cleanup_ns, self.anchor.t0 + C.total_ns)
+        exact(action.anchor, self.anchor)
+        exact(action.channel, "held-group-stop")
+        exact(action.scope, "recursive")
+        exact(action.target, self.anchor.objects[-1])
+        exact(action.source, self.source)
+        exact(action.extra_tasks, 0)
+        times = (action.requested, action.delivered, action.empty_at)
+        require(all(type(t) is int for t in times)
+                and self.first == action.requested <= action.delivered <= action.empty_at <= deadline,
+                "missing delivery or late empty")
+        limit = deadline - C.reserve_ns
+        if action.empty_at > limit or action.escalated is not None:
+            require(type(action.escalated) is int
+                    and action.delivered <= action.escalated <= min(limit, action.empty_at),
+                    "group escalation")
+        return "SYNTHETIC STOP / HOLD"
+
+
+class Candidate(Attempt):
+    """Single-use B entry. B owns persistence, authorization and final acceptance."""
+    def __init__(self, root, faults=()):
+        super().__init__(root, self._handoff)
+        self.guard = Interlock(self.anchor)
+        self.proof = schedule(self.anchor)
+        self.faults = faults
+        self.expected = tuple(synthetic.trace(self.anchor))
+        self.cursor = 0
+        self.finished = False
+
+    def execute(self, operator):
+        if self.state != "NEW" or self.guard.first is not None:
+            return "HOLD"
+        result = super().execute(operator)
+        if result != self.b2.ACCEPTED or not self.finished:
+            self.guard.signal(Cause.REVOKED, self.now)
+            return "HOLD"
+        return result
+
+    def _handoff(self, run, name):
+        try:
+            if name in self.faults:
+                self.guard.signal(self.faults[name], self.now)
+                require(False, "interrupted transition")
+            exact(self.anchor, self.guard.anchor)
+            if name == "consume":
+                self.guard.permit(self.now)
+                verify(self.anchor, self.plan, self.proof)
+            elif name == "outer":
+                require(self.cursor > 0 and self.plan.frames[self.cursor-1].phase == "publish-release",
+                        "missing handoff")
+                self.guard.permit(self.plan.closure.trigger)
+                self.guard.signal(Cause.END, self.plan.closure.trigger)
+                verify(self.anchor, self.plan, self.proof)
+                self.final_proof = self.proof
+                self.finished = True
+            elif name in ("challenge", "answered"):
+                require(self.finished, "missing outside")
+                exact(self.proof, self.final_proof)
+            else:
+                self.guard.permit(self.now)
+                if self.frame.phase == name:
+                    exact(self.frame, self.expected[self.cursor])
+                    for birth in self.proof.births:
+                        if birth.serial == self.cursor:
+                            require(self.reserved and birth.reserved_at < self.now, "unreserved")
+                    self.cursor += 1
+            if self.finished:
+                exact(self.guard.first, self.plan.closure.trigger)
+                exact(self.now, self.plan.closure.completed)
+        except Exception:
+            self.guard.signal(Cause.REVOKED, self.now)
+            raise
+
+
+def operational_start():
+    raise PermissionError("BLOCKED")

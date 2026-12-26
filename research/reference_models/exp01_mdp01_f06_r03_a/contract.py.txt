@@ -1,0 +1,319 @@
+SBC-07 · STATISCHE LESEFASSUNG · KEIN AUSFÜHRUNGSPFAD
+Historische Quelle contract.py · technische Durchsicht des Offline-Modells.
+Quellenpins beziehen sich auf die historische Fassung. Keine Zulassung und kein Startrecht.
+
+"""Profile C. Closed, synthetic data vocabulary. All sizes in bytes, times in ns."""
+from dataclasses import asdict, dataclass
+from hashlib import sha256
+import json
+
+from ..exp01_mdp01_f05_r04_r08_b01.contract import (
+    BASE, CONTROLLERS, SANDBOX, WORK, WRITER, Task, require,
+)
+
+KIB = 1024
+MIB = 1024 * KIB
+SECOND = 10**9
+PERIOD = 100_000
+CONTROL, FALLBACK, WORKLOAD = "control", "fallback", "W"
+OBSERVER, STOP, ENTRY = BASE
+RUN, SUPERVISOR = WORK[-2:]
+WRITER_ROLE = WRITER[-1]
+LAUNCHER, BOOTSTRAP, INIT, WORKER = SANDBOX
+STAGE = ("ldd", "shell", "subshell", "loader")
+HELPER = "bound-helper"
+
+
+@dataclass(frozen=True, slots=True)
+class Limit:
+    tasks: int
+    memory: int
+    quota_us: int
+    period_us: int = PERIOD
+    burst: int = 0
+    swap: int = 0
+    zswap: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class Profile:
+    name: str = "F06-C"
+    control: Limit = Limit(5, 96*MIB, 15_000)
+    fallback: Limit = Limit(1, 32*MIB, 10_000)
+    admin: Limit = Limit(6, 128*MIB, 25_000)
+    workload: Limit = Limit(5, 256*MIB, 75_000)
+    total: Limit = Limit(11, 384*MIB, PERIOD)
+    admin_va: int = 128*MIB
+    host_va: int = 256*MIB
+    sandbox_va: int = 128*MIB
+    total_va: int = 2048*MIB
+    host_cpu: int = 120
+    sandbox_cpu: int = 8
+    core: int = 0
+    admin_scratch: int = 0
+    work_ns: int = 120*SECOND
+    cleanup_ns: int = 60*SECOND
+    total_ns: int = 180*SECOND
+    ready_ns: int = 3*SECOND
+    exchange_ns: int = 5*SECOND
+    local_ns: int = 3*SECOND
+    reserve_ns: int = 5*SECOND
+    steps: int = 32
+    launches: int = 64
+    integrated_steps: int = 8
+    integrated_starts: int = 16
+    historical_starts: int = 20
+    outstanding: int = 1
+    frame: int = 2048
+    transport: int = 7170
+    pipe: int = 4096
+    stage: int = 48*MIB
+    stage_files: int = 256
+    filter_bytes: int = 128*KIB
+    canary: int = 31
+    scratch: int = 16*MIB
+    scratch_file: int = 64*KIB
+    free: int = 64*MIB
+    free_inodes: int = 1024
+    sqlite: int = 64*MIB
+    other_w: int = MIB
+    admin_writes: int = MIB
+    locked: int = 6*MIB
+    write_ceiling: int = 128*MIB
+    # Fixed order also binds ownership. Audit and publication occupy private slots.
+    admin_slots: tuple = (("entry", 4096), ("stdout", 12288), ("stderr", 4096),
+                          ("final", 4096), ("audit", 4096), ("closure", 8192))
+    fixed_w: tuple = (("db", 131072), ("sidecar", 131072), ("binding", 1024),
+                      ("genesis", 8192), ("session", 4096), ("terminal", 4096),
+                      ("sqlite-settings", 4096), ("f04-binding", 4096))
+    per_step: tuple = (("intent", 4096), ("receipt", 4096), ("checkpoint", 8192),
+                       ("proposal-report", 4096), ("update-report", 4096))
+
+
+C = Profile()
+PROFILE_SHA = sha256(json.dumps(asdict(C), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def inventory(steps):
+    require(type(steps) is int and 1 <= steps <= C.steps, "inventory size")
+    return C.admin_slots + C.fixed_w + tuple(
+        (f"{name}-{i}", cap) for i in range(1, steps + 1) for name, cap in C.per_step)
+
+
+def totals():
+    """Conservative bounds; parent charges and logical wire bytes are not additive."""
+    a, w = C.admin, C.workload
+    for parent, left, right in ((a, C.control, C.fallback), (C.total, a, w)):
+        require(Limit(left.tasks + right.tasks, left.memory + right.memory,
+                      left.quota_us + right.quota_us) == parent, "non-additive split")
+    va = a.tasks*C.admin_va + w.tasks*C.host_va
+    allocated = C.stage + C.launches*C.filter_bytes + C.sqlite + C.other_w + C.admin_writes
+    require(va == C.total_va and allocated + C.locked == C.write_ceiling, "envelope")
+    slots = inventory(C.steps)
+    retained = sum(size for _, size in slots)
+    return dict(tasks=a.tasks + w.tasks, memory=a.memory + w.memory, va=va,
+                cpu_us=a.quota_us + w.quota_us, allocated=allocated,
+                retained=retained, files=len(slots),
+                peak=retained + C.stage + C.filter_bytes + C.canary,
+                peak_files=len(slots) + C.stage_files + 2,
+                scratch_residual=w.memory - C.stage - C.scratch,
+                wire=4*C.frame*C.steps, transport=C.transport*C.launches)
+
+
+def leaf(role):
+    if role == STOP:
+        return FALLBACK
+    if role in (WRITER_ROLE,) + STAGE + SANDBOX:
+        return WORKLOAD
+    require(role in WORK + (HELPER, "audit", "publisher", "close"), "foreign role")
+    return CONTROL
+
+
+def limits(role):
+    if role in SANDBOX:
+        return C.sandbox_va, C.sandbox_cpu
+    return (C.host_va if leaf(role) == WORKLOAD else C.admin_va), C.host_cpu
+
+
+# Each row represents charged slots, including exits until the release record.
+# Extra roles appear only in the pinned overlap variant.
+def transitions(steps, helper):
+    require(type(steps) is int and steps in (1, C.integrated_steps)
+            and type(helper) is bool, "unsupported integrated format")
+    yield "empty", ()
+    for i in range(1, len(WORK) + 1):
+        yield "prepare", WORK[:i]
+    yield "writer", WRITER
+    for i in range(1, len(STAGE) + 1):
+        yield "stage", WRITER + STAGE[:i]
+    for i in reversed(range(len(STAGE))):
+        yield "stage-release", WRITER + STAGE[:i]
+    for _ in range(2*steps):
+        yield "launch", WRITER + (LAUNCHER,)
+        yield "bootstrap", WRITER + (LAUNCHER, BOOTSTRAP)
+        yield "namespace", WRITER + (LAUNCHER, BOOTSTRAP, INIT)
+        yield "exchange", WRITER + SANDBOX
+        if helper:
+            yield "measure", WRITER + SANDBOX + (HELPER,)
+        yield "drain", WRITER + SANDBOX
+        yield "worker-release", WRITER + SANDBOX[:3]
+        yield "init-release", WRITER + SANDBOX[:2]
+        yield "bootstrap-release", WRITER + SANDBOX[:1]
+        yield "tree-release", WRITER
+    yield "W-empty", WORK
+    yield "audit", WORK + ("audit",)
+    yield "audit-release", WORK
+    yield "publish", WORK + ("publisher",)
+    yield "publish-release", WORK
+    yield "cleanup", BASE + (RUN,)
+    yield "run-release", BASE
+    yield "close", BASE + ("close",)
+    yield "outer-wait", BASE
+    yield "decision", BASE[:2]
+    yield "stop-release", BASE[:1]
+    yield "empty-confirmed", ()
+
+
+@dataclass(frozen=True, slots=True)
+class Object:
+    name: str
+    parent: int
+    inode: int
+    generation: str
+    limit: Limit
+    controllers: tuple = CONTROLLERS
+    exclusive: bool = True
+    shared_oom: bool = False
+    throttled: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Anchor:
+    run: str
+    boot: str
+    invocation: str
+    challenge: str
+    source: str
+    mount: int
+    t0: int
+    objects: tuple[Object, ...]
+    steps: int
+    helper: bool
+    operation_caps: tuple[int, int, int]
+    profile: str = PROFILE_SHA
+
+
+@dataclass(frozen=True, slots=True)
+class Member:
+    task: Task
+    domain: str
+    parent_birth: int
+    initial_bytes: int
+    cpu_limit_s: int
+    cpu_ns: int
+    prebound: bool = True
+    inherited: bool = True
+    core: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class Exit:
+    task: Task
+    reaper_birth: int
+    status: int
+    pidfd: bool
+    waited: bool
+    eof: bool
+    released: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Usage:
+    tasks: int
+    memory: int
+    populated: bool
+    swap: int = 0
+    zswap: int = 0
+    oom: int = 0
+    scratch: int = 0
+    largest_file: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class Frame:
+    phase: str
+    anchor: Anchor
+    at: int
+    members: tuple[Member, ...]
+    exits: tuple[Exit, ...]
+    control: Usage
+    fallback: Usage
+    workload: Usage
+    admin: Usage
+    serial: int
+    sealed: bool = True
+    # Cumulative charge for stage pages inside W, not another allocation.
+    stage_charge: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class Write:
+    slot: str
+    requested: int
+    retained: int
+    owner: str
+    charged_before: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class Ledger:
+    writes: tuple[Write, ...]
+    free_bytes: int
+    free_inodes: int
+    scratch_inode_cap: int
+    scratch_inodes: int
+    scratch_peak: int
+    scratch_largest: int
+    frames: tuple[int, ...]
+    pipes: tuple[int, ...]
+    # Per launch: bootstrap, READY, reply, stderr, two overflow counters.
+    transport: tuple[tuple[int, ...], ...]
+    # Metadata budget is supplied by the independently bound fixture.
+    operations: tuple[tuple[str, int, int, int], ...]
+    probes: int = 0
+    outstanding: int = 1
+    attempts: int = 1
+    dispatches: int = 1
+    commits: int = 1
+    updates: int = 1
+
+
+@dataclass(frozen=True, slots=True)
+class Closure:
+    anchor: Anchor
+    trigger: int
+    locked: int
+    stop_requested: int
+    escalated: int | None
+    local_done: int
+    completed: int
+    last_wait: Exit
+    empty_objects: tuple[Object, ...]
+    removed: tuple[Object, ...]
+    outside: bool
+    counters: bool
+    readback: bool
+    fds_closed: bool
+    # External handover precedes the retirement of the independent stop task.
+    takeover: int
+    # Earliest recorded trigger across independent sources, including planned end.
+    causes: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Evidence:
+    anchor: Anchor
+    frames: tuple[Frame, ...]
+    ledger: Ledger
+    closure: Closure
+    origin: str = "fixture"

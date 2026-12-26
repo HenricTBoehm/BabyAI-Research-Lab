@@ -1,0 +1,305 @@
+SBC-07 · STATISCHE LESEFASSUNG · KEIN AUSFÜHRUNGSPFAD
+Historische Quelle continuity.py · technische Durchsicht des Offline-Modells.
+Quellenpins beziehen sich auf die historische Fassung. Keine Zulassung und kein Startrecht.
+
+"""Interpose on the existing serial F01 path. One original journal writer."""
+from contextlib import closing
+from dataclasses import asdict, replace
+import os
+import secrets
+from pathlib import Path
+
+from ..exp01_mdp01_f04 import budget
+from ..exp01_mdp01_f06_r03_a import synthetic, qualification as a
+from ..exp01_mdp01_f06_r03_a.contract import C, SECOND
+from .history import HERE, offline, b
+
+from ..exp01_mdp01_f01 import controller as f, persistence as store
+from ..exp01_mdp01_f02 import contract as protocol
+from .history import encode, require, sha, strict
+
+
+def verified_rows(run, n):
+    s = run.session
+    e, j = s.evidence, s.journal
+    require(s.session == run.identity and j.digest(j.manifest(s.session)) == run.manifest,
+            "session/manifest drift")
+    with closing(j.connect(e.journal_root, "ro")) as db:
+        rows = db.execute("SELECT ordinal,CAST(payload AS BLOB),head FROM experience "
+                          "ORDER BY ordinal LIMIT 9").fetchall()
+    require(len(rows) == n, "missing or extra experience")
+    for ordinal, raw, head in rows:
+        payload = strict(run.b2, raw + b"\n")
+        receipt = (e.journal_root / j.RECEIPTS / f"{ordinal:04d}.json").read_bytes()
+        strict(run.b2, receipt)
+        require(receipt == j.receipt_bytes(payload, head), "receipt bytes")
+    return rows
+
+
+def replay(run):
+    s = run.session
+    verified_rows(run, s.state.steps)
+    require(f.replay(s.evidence, s.model, run.identity, run.raw_binding, s.state.head,
+                     s.state.steps, f.env.EIGHT, s.checkpoint_anchor) == s.state,
+            "model replay")
+
+
+class Writer:
+    def __init__(self, run, original):
+        self.run, self.original = run, original
+
+    def prepare(self, action, before):
+        self.run.gate("prepare")
+        self.intent = self.original.prepare(action, before)
+        return self.intent
+
+    def confirm(self, intent, after):
+        run = self.run
+        run.gate("commit")
+        receipt = self.original.confirm(intent, after)
+        run.event("committed")
+        _, head = run.session.journal.make_record(intent, after)
+        require(receipt == run.session.journal.receipt_for(intent, after, head),
+                "writer receipt mismatch")
+        self.receipt = receipt
+        return receipt
+
+    def close(self):
+        self.original.close()
+
+
+class Evidence:
+    def __init__(self, run, original):
+        self.run, self.original = run, original
+
+    def __getattr__(self, name):
+        return getattr(self.original, name)
+
+    def write(self, name, raw, limit):
+        if name != "closure.json":
+            self.run.gate("write-intent")
+            require(len(raw) <= self.run.cap[f"intent-{self.run.session.attempts}"], "intent cap")
+        self.original.write(name, raw, limit)
+
+    def sync_commit(self, ordinal):
+        self.run.gate("sync")
+        self.original.sync_commit(ordinal)
+        self.run.synced = ordinal
+
+    def publish(self, ordinal, raw):
+        self.run.gate("checkpoint")
+        require(len(raw) <= self.run.cap[f"checkpoint-{ordinal}"], "checkpoint cap")
+        self.original.publish(ordinal, raw)
+        require(self.read(store.checkpoint_name(ordinal), store.CHECKPOINT_LIMIT) == raw,
+                "checkpoint readback")
+
+
+class Channel:
+    def __init__(self, run, original):
+        self.run, self.original = run, original
+
+    def __getattr__(self, key):
+        return getattr(self.original, key)
+
+    def exchange(self, raw):
+        run = self.run
+        s = run.session
+        seq = self.exchanges
+        ordinal = seq // 2 + 1
+        require(ordinal == s.attempts and seq == len(run.wire), "exchange replay")
+        packed = protocol.pack(f.wire, s.model, s.state, raw)
+        run.launch(packed)
+        if seq % 2:
+            run.event("before-update")
+            authorize(run, ordinal, raw)
+        run.gate("update" if seq % 2 else "proposal")
+        if seq % 2:
+            authorize(run, ordinal, raw)
+            run.updates += 1
+        reply = self.original.exchange(raw)
+        require(len(packed) + len(reply) <= 7170, "transport")
+        run.wire.append([sha(packed), sha(reply)])
+        run.advance("tree-release")
+        return reply
+
+
+def authorize(run, n, raw):
+    s = run.session
+    require(type(run.synced) is int and run.synced == n and run.updates == n-1,
+            "missing sync or duplicate update")
+    intent = s._writer.intent
+    rows = verified_rows(run, n)
+    receipt = s._writer.receipt
+    require(raw == f.update_frames(s.model, s.state, intent, receipt.after, receipt.head)[1],
+        "wrong update")
+    require(rows[-1][2] == receipt.head and
+            s.evidence.audit(s.session, receipt.head, n)[-1] == receipt and
+            receipt.manifest == run.manifest and receipt.after == f.env.EIGHT[n-1][1],
+            "commit changed after gate")
+    run.check()
+
+
+def sources():
+    paths = sorted(HERE.glob("*.py")) + sorted(p for p in HERE.parent.glob("exp01_mdp01_*/SHA256SUMS")
+                                              if p.parent != HERE)
+    paths.extend(sorted(HERE.parent.glob("exp01_mdp01_f06_r03_a/*.py")))
+    paths.extend(HERE.parent.glob("exp01_mdp01_f*/**/*.py"))
+    paths.extend(HERE.parent.glob("exp01_mdp01_b2*/**/*.py"))
+    return sha(encode({str(p.relative_to(HERE.parent)): sha(p.read_bytes()) for p in paths}))
+
+
+class Attempt:
+    """A trusted serial fixture owns one private temporary root and one event order."""
+
+    def __init__(self, root, hook=lambda run, name: None):
+        self.root, self.hook = Path(root), hook
+        self.state = "NEW"
+        self.identity = f.session_identity()
+        self.anchor = replace(synthetic.binding(8, True), run=sha(self.identity.encode()),
+                              source=sources(), challenge=secrets.token_hex(32),
+                              invocation=secrets.token_hex(32))
+        self.plan = synthetic.receipt(self.anchor)
+        self.now = self.anchor.t0
+        self.b2, self.c = offline(self)
+        self.frames = iter(self.plan.frames)
+        self.seal = sha(encode(asdict(self.plan)))
+        self.updates = self.synced = 0
+        self.wire, self.events = [], []
+        self.session = None
+        self.logs = self.root / "logs"
+        self.start = self.anchor.t0 / SECOND
+        self.approval = encode(dict(scope="synthetic", anchor=asdict(self.anchor),
+                                    session=self.identity, evidence=self.seal,
+                                    retry=0, invocations=1, seed=None))
+        self.digest = sha(self.approval)
+        self.consumption = encode(dict(run=self.digest, t0=self.start, prior_hold=False))
+        self.hold = self.root / "hold"
+
+    def event(self, name):
+        self.hook(self, name)
+        self.check()
+
+    def check(self):
+        require(self.start == self.anchor.t0 / SECOND, "changed origin")
+        require(self.state == "ACTIVE" and not self.hold.exists(), "stopped")
+        require(self.anchor == self.plan.anchor and self.now >= self.anchor.t0
+                and self.now < self.anchor.t0 + C.work_ns, "work expired or rebound")
+
+    def stop(self):
+        self.state = "HOLD"
+        if not self.hold.exists():
+            self.b2.append(self.hold, self.consumption)
+
+    def clock(self):
+        if not hasattr(self, "started"):
+            self.started = True
+            return self.anchor.t0
+        return self.now
+
+    def work(self):
+        self.check()
+        return self.now // 1_000_000
+
+    def gate(self, name):
+        self.event(name)
+        require(self.reserved and self.now == self.frame.at, "unreserved or stale")
+        require(name not in ("dispatch", "update", "grant") or self.frame.phase in
+                ("writer", "tree-release", "exchange"), "phase mismatch")
+        require((self.root / "attempt").read_bytes() == self.consumption
+                and self.owner.read_bytes() == self.approval and sha(self.approval) == self.digest,
+                "admission changed")
+        if name in ("reserve-storage", "prepare", "commit"):
+            charge = (1 if name == "prepare" else 2) * (self.cap["db"] + self.cap["sidecar"])
+            require(self.sql_left >= charge, "SQLite slot exhausted")
+            self.sql_left -= charge
+        self.events.append([name, self.frame.serial, self.now])
+
+    def advance(self, phase):
+        while True:
+            frame = next(self.frames)
+            require(self.now <= frame.at, "BOOTTIME regression")
+            self.frame, self.now = frame, frame.at
+            self.gate(frame.phase)
+            if frame.phase == phase:
+                return
+
+    def admit(self):
+        require(self.state == "NEW", "spent")
+        self.state = "ACTIVE"
+        self.event("consume")
+        require(self.now == self.anchor.t0 and sha(self.approval) == self.digest, "approval reset")
+        require(self.anchor.source == sources() and self.anchor.steps == 8
+                and sha(encode(asdict(self.plan))) == self.seal
+                and a.assess(self.anchor, self.plan, self.plan.closure.completed)
+                is a.Status.SYNTHETIC, "unbound resource evidence")
+        require(self.plan.ledger == synthetic.ledger(8), "missing slot budget")
+        budget.EvidenceReservation(8, bytes_available=self.plan.ledger.free_bytes,
+                                    files_available=self.plan.ledger.free_inodes)
+        self.cap = {w.slot: w.requested for w in self.plan.ledger.writes}
+        # The approved fixture reserves the DB and its DELETE sidecar per transaction.
+        self.sql_left = C.sqlite
+        self.reserved = True
+        self.admission = budget.Admission(self, 8)
+        require(os.stat(self.root).st_mode & 0o077 == 0, "private fixture required")
+        self.logs.mkdir(mode=0o700)
+        require(not any((self.root / name).exists() for name in ("attempt", "decision", "loss")),
+                "spent root")
+        b.identifier("test-r06", development=True)
+        self.b2.append(self.root / "attempt", self.consumption)
+        self.owner = self.logs / "owner-test-r06.json"
+        self.b2.append(self.owner, self.approval)
+        self.advance("writer")
+        self.gate("reserve-storage")
+        self.session = s = f.SessionController(self.root, f.env.EIGHT, session=self.identity,
+                                                clock=self.clock)
+        self.raw_binding = s.binding_raw
+        self.manifest = s.journal.digest(s.manifest)
+        require(s.supervision.t0 == self.anchor.t0, "deadline reset")
+        s._writer = Writer(self, s._writer)
+        s.evidence = Evidence(self, s.evidence)
+        s.channel = Channel(self, s.channel)
+
+    def launch(self, packed):
+        self.gate("reserve-launch")
+        self.admission.launch(packed)
+        self.advance("exchange")
+        self.gate("send")
+
+    def experience(self):
+        s = self.session
+        for before, _ in f.env.EIGHT:
+            self.event("prefix")
+            replay(self)
+            self.admission.step()
+            self.gate("dispatch")
+            s.step(before)
+            self.event("published")
+            replay(self)
+        require(self.updates == 8 and self.admission.starts == 16 and len(self.wire) == 16,
+                "phase coverage")
+        self.gate("finish")
+        s.finish()
+        require(s.status == "COMPLETE", "writer closure")
+        self.advance("audit")
+        replay(self)
+        self.advance("publish-release")
+        self.event("closed")
+        require(self.now == self.plan.closure.trigger and sources() == self.anchor.source,
+                "closure drift")
+
+    def execute(self, operator):
+        try:
+            self.admit()
+            self.experience()
+            from .decision import complete
+            complete(self, operator)
+        except Exception as error:
+            self.error = error
+            self.stop()
+            if self.session and self.session.status == "ACTIVE":
+                self.session.interrupt()
+        return self.state
+
+
+def operational_start():
+    raise PermissionError("BLOCKED")

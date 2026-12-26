@@ -1,0 +1,346 @@
+SBC-07 · STATISCHE LESEFASSUNG · KEIN AUSFÜHRUNGSPFAD
+Historische Quelle test_delta.py · technische Durchsicht des Offline-Modells.
+Quellenpins beziehen sich auf die historische Fassung. Keine Zulassung und kein Startrecht.
+Lokaler Fixture-Pfad durch abstrakte Bezeichnung ersetzt.
+
+"""One serial package D suite. Faults affect only the current private fixture."""
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory, mkdtemp
+from types import SimpleNamespace
+import os
+import stat
+import shutil
+import unittest
+import sqlite3
+import sys
+
+from .integration import Session, a, b, c, decision, operational_start
+
+
+def answer(challenge):
+    return b"CONFIRM " + b.sha(challenge).encode()
+
+
+class Probe(Session):
+    """Inject exactly once at the interface, before the original C gate."""
+    def __init__(self, root, point, inject):
+        super().__init__(root)
+        self.point = point
+        self.inject = inject
+        self.hit = False
+
+    def _handoff(self, run, name):
+        if not self.hit and name == self.point:
+            self.hit = True
+            self.event_count = len(self.events)
+            self.inject(self)
+        super()._handoff(run, name)
+
+
+def malformed_row(run):
+    # Corrupt only the returned BLOB of B's read-only connection.
+    original = run.session.journal
+    view = SimpleNamespace(**vars(original))
+
+    def connect(root, mode):
+        db = original.connect(root, mode)
+        db.row_factory = lambda cursor, row: (row[0], row[1]+b" ", row[2])
+        return db
+
+    view.connect = connect
+    run.session.journal = view
+
+
+def missing_checkpoint(run):
+    evidence = run.session.evidence
+    read = evidence.read
+
+    def absent(name, limit):
+        if name == b.store.checkpoint_name(1):
+            raise FileNotFoundError("missing checkpoint")
+        return read(name, limit)
+
+    evidence.read = absent
+
+
+class Delta(unittest.TestCase):
+    def fixture(self, point=None, inject=None):
+        root = Path(mkdtemp(prefix="d-", dir="[privates flüchtiges Prüfmedium]"))
+        print("private fixture", root, flush=True)
+        info = root.lstat()
+        self.assertEqual((info.st_uid, stat.S_IMODE(info.st_mode)), (os.getuid(), 0o700))
+        return Probe(root, point, inject)
+
+    def rejected(self, point, inject, updates=0):
+        run = self.fixture(point, inject)
+        state = run.execute(answer)
+        if not run.hit:
+            raise run.error
+        self.assertEqual(state, "HOLD")
+        self.assertEqual(run.state, "HOLD")
+        self.assertTrue(run.hold.is_file())
+        self.assertFalse((run.root/"decision").exists())
+        self.assertIsNotNone(run.guard.first)
+        self.assertFalse(any(name == "update" for name, *_ in run.events[run.event_count:]))
+        self.assertIsInstance(run.error, (ValueError, RuntimeError, FileNotFoundError))
+        self.assertEqual(run.updates, updates)
+        if run.session is not None:
+            self.assertLessEqual(run.session.state.steps, updates)
+        self.assertEqual(len(run.prefixes), updates if point != "published" else 0)
+        if point == "published":
+            self.assertEqual(run.admission.attempts, 1)
+        print(point, type(run.error).__name__, str(run.error)[:120], flush=True)
+        self.assertEqual(run.execute(answer), "HOLD")
+        return run
+
+    def test_chain(self):
+        run = self.fixture()
+        if run.execute(answer) != run.b2.ACCEPTED:
+            raise run.error
+        self.assertTrue(run.finished and run.observer.review())
+        for path in run.root.rglob("*"):
+            info = path.lstat()
+            self.assertEqual(info.st_uid, os.getuid())
+            self.assertTrue(stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode))
+            self.assertEqual(stat.S_IMODE(info.st_mode), 0o700 if path.is_dir() else 0o600)
+        self.assertEqual(run.chain_digest, decision.inventory(run))
+        self.assertEqual(run.plan.frames[run.cursor].phase, "cleanup")
+        self.assertEqual(run.anchor.objects[-1].limit, a.C.workload)
+        self.assertEqual(run.anchor.objects[2].limit, a.C.admin)
+        self.assertEqual(run.admission.starts, a.C.integrated_starts)
+        self.assertEqual((run.root/"attempt").read_bytes(), run.consumption)
+        self.assertEqual(run.anchor, run.proof.anchor)
+        self.assertEqual(run.anchor, run.plan.anchor)
+        self.assertEqual(run.anchor.objects[-1], run.proof.empty_w[1])
+        self.assertEqual(run.session.supervision.t0, run.guard.anchor.t0)
+        names = [entry[0] for entry in run.events]
+        self.assertEqual(run.consumes, 1)
+        self.assertLess(names.index("W-empty"), names.index("audit"))
+        self.assertLess(names.index("audit-release"), names.index("publish"))
+        self.assertEqual(names.count("dispatch"), a.C.integrated_steps)
+        self.assertEqual(names.count("update"), a.C.integrated_steps)
+        self.assertEqual(names.count("commit"), a.C.integrated_steps)
+        rows = b.verified_rows(run, 8)
+        self.assertEqual(len(run.prefixes), 8)
+        for i, prefix in enumerate(run.prefixes, 1):
+            self.assertEqual((prefix.ordinal, prefix.head), (i, rows[i-1][2]))
+            self.assertEqual(prefix.exchange, tuple(map(tuple, run.wire[2*i-2:2*i])))
+            path = run.session.evidence.root/b.store.checkpoint_name(i)
+            self.assertEqual(prefix.checkpoint, b.sha(path.read_bytes()))
+        self.assertEqual(run.prefixes[-1].model, run.session.state.fingerprint())
+        self.assertEqual(run.guard.first, run.plan.closure.trigger)
+        self.assertTrue(all(record.waited and record.released and record.eof
+                            for frame in run.plan.frames for record in frame.exits))
+        self.assertEqual(run.plan.frames[-1].members, ())
+        self.assertEqual(run.proof.empty_w[-1].tasks, 0)
+        self.assertEqual(run.observer.waited, decision.outer_wait(run)[0])
+        self.assertEqual(run.execute(answer), "HOLD")
+        self.assertTrue(run.observer.review())
+        shutil.rmtree(run.root)
+
+    def test_binding(self):
+        def generation(r):
+            nodes = list(r.anchor.objects)
+            nodes[-1] = replace(nodes[-1], generation="f"*64)
+            r.proof = replace(r.proof, anchor=replace(r.anchor, objects=tuple(nodes)))
+
+        def origin(r):
+            r.guard.anchor = replace(r.anchor, t0=r.anchor.t0-1)
+
+        def foreign(r):
+            r.plan = replace(r.plan, anchor=replace(r.anchor, run="0"*64))
+
+        for change in (foreign, generation, origin,
+                       lambda r: setattr(r, "identity", r.identity+"x"),
+                       lambda r: setattr(r, "anchor", replace(r.anchor, source="0"*64)),
+                       lambda r: setattr(r, "anchor", replace(r.anchor, profile="0"*64)),
+                       lambda r: setattr(r, "start", r.start+1)):
+            run = self.rejected("consume", change)
+            self.assertIsNone(run.session)
+            self.assertFalse((run.root/"attempt").exists())
+            shutil.rmtree(run.root)
+
+    def test_once(self):
+        run = self.rejected("dispatch", lambda r: r.admit())
+        self.assertEqual(run.wire, [])
+        self.assertEqual(Session(run.root).execute(answer), "HOLD")
+        self.assertEqual((run.root/"attempt").read_bytes(), run.consumption)
+        shutil.rmtree(run.root)
+
+    def test_reservation(self):
+        def extra(r):
+            writes = r.plan.ledger.writes
+            tail = replace(writes[-1], requested=writes[-1].requested+1)
+            r.plan = replace(r.plan, ledger=replace(r.plan.ledger, writes=(*writes[:-1], tail)))
+
+        for point, change in (
+                ("consume", extra),
+                ("writer", lambda r: setattr(r, "reserved", False)),
+                ("prepare", lambda r: setattr(r, "sql_left", 0)),
+                ("dispatch", lambda r: r.cap.update(db=r.cap["db"]+1)),
+                ("dispatch", lambda r: setattr(r.admission, "starts", 2))):
+            run = self.rejected(point, change)
+            # At prepare the proposal has already crossed, the write has not.
+            self.assertEqual(len(run.wire), int(point == "prepare"))
+            shutil.rmtree(run.root)
+
+    def test_birth_boundary(self):
+        for changes in (dict(branch="fallback"), dict(placed=False), dict(mapped_checked=False)):
+            def substitute(r):
+                first, *rest = r.proof.births
+                r.proof = replace(r.proof, births=(replace(first, **changes), *rest))
+            run = self.rejected("consume", substitute)
+            self.assertIsNone(run.session)
+            shutil.rmtree(run.root)
+
+    def test_independent_stop(self):
+        def loss(r):
+            self.assertEqual((r.frame.workload.tasks, r.frame.fallback.tasks), (5, 1))
+            r.guard.signal(c.Cause.COORDINATOR, r.now)
+
+        run = self.rejected("exchange", loss)
+        t = run.guard.first
+        end = min(t + a.C.cleanup_ns, run.anchor.t0 + a.C.total_ns)
+        limit = end-a.C.reserve_ns
+        action = c.Intervention(a.STOP, run.anchor.objects[-1], t, t+1, limit, end, run.anchor)
+        self.assertIn("HOLD", run.fallback(action))
+        self.assertEqual(run.admission.starts, 1)
+        self.assertEqual(run.guard.first, t)
+        self.assertEqual(run.anchor.objects[-1], action.target)
+        self.assertEqual(run.wire, [])
+        self.assertEqual(run.execute(answer), "HOLD")
+        shutil.rmtree(run.root)
+        for fault in (dict(channel="broken"), dict(escalated=limit+1), dict(extra_tasks=1),
+                      dict(empty_at=end+1)):
+            guard = c.Interlock(action.anchor)
+            guard.signal(c.Cause.FD_LOST, t)
+            guard.signal(c.Cause.OWNER, t+1)
+            self.assertEqual(guard.first, t)
+            with self.assertRaises(ValueError):
+                guard.confirm(replace(action, **fault))
+            with self.assertRaises(ValueError):
+                guard.permit(t+1)
+
+    def test_commit_boundary(self):
+        def stop(r):
+            r.guard.signal(c.Cause.OWNER, r.now)
+
+        def invalid(r):
+            writer = r.session._writer
+            writer.receipt = replace(writer.receipt, manifest=r.identity)
+
+        for change in (stop, invalid, malformed_row,
+                       lambda r: setattr(r, "synced", 0),
+                       lambda r: setattr(r, "manifest", r.identity)):
+            run = self.rejected("before-update", change)
+            self.assertEqual(len(run.wire), 1)
+            self.assertEqual(run.session.state.steps, 0)
+            shutil.rmtree(run.root)
+
+    def test_duplicate(self):
+        run = self.rejected("published", lambda r: b.authorize(r, 1, b""), 1)
+        self.assertIn("duplicate", str(run.error))
+        self.assertEqual(len(run.wire), 2)
+        self.assertEqual(run.session.state.steps, 1)
+        shutil.rmtree(run.root)
+
+    def test_prefix(self):
+        run = self.rejected("published", missing_checkpoint, 1)
+        self.assertIsInstance(run.error, FileNotFoundError)
+        self.assertEqual((run.admission.attempts, run.session.state.steps), (1, 1))
+        self.assertEqual(len(run.wire), 2)
+        shutil.rmtree(run.root)
+
+    def test_closure(self):
+        def defect(r):
+            last = r.plan.frames[-1]
+            record, = last.exits
+            bad = replace(last, exits=(replace(record, **fields),))
+            r.plan = replace(r.plan, frames=(*r.plan.frames[:-1], bad))
+
+        for fields in (dict(waited=False), dict(eof=False), dict(released=False)):
+            run = self.rejected("consume", defect)
+            self.assertFalse(run.finished)
+            shutil.rmtree(run.root)
+
+        def residual(r):
+            at, node, usage = r.proof.empty_w
+            r.proof = replace(r.proof, empty_w=(at, node, replace(usage, tasks=1)))
+
+        for inject in (residual, lambda r: setattr(r, "proof", replace(r.proof, secured=False)),
+                       lambda r: setattr(r.observer, "waited", None)):
+            run = self.rejected("outer", inject, 8)
+            self.assertEqual(run.session.status, "COMPLETE")
+            shutil.rmtree(run.root)
+
+    def test_confirmation(self):
+        def extra(r):
+            r.b2.append(r.logs/"extra", b"{}\n")
+
+        run = self.rejected("answered", extra, 8)
+        self.assertTrue(run.finished)
+        self.assertEqual(run.chain_digest, run.closed)
+        self.assertNotEqual(decision.files(run), run.private_seal)
+        shutil.rmtree(run.root)
+
+    def test_deadline(self):
+        def expiry(r):
+            r.now = r.anchor.t0+a.C.work_ns
+        run = self.rejected("send", expiry)
+        self.assertEqual(run.guard.first, run.anchor.t0+a.C.work_ns)
+        self.assertEqual(run.wire, [])
+        shutil.rmtree(run.root)
+
+    def test_closed_target(self):
+        with self.assertRaises(PermissionError):
+            operational_start()
+
+
+def preflight():
+    """Private R06 snapshot probe and source/import checks, no test execution."""
+    assert sys.version_info[:3] == (3, 12, 16) and __debug__
+    assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
+    assert sqlite3.sqlite_version == "3.46.1"
+    assert "Umask:\t0077" in Path("/proc/self/status").read_text().splitlines()
+    print(sys.version, sqlite3.sqlite_version, "0077", b.f.verify_sources()[0], b.sources())
+    assert len(b.f.env.EIGHT) == a.C.integrated_steps
+    module, adapter = b.offline(type("Dependencies", (), {})())
+    assert module.SyntheticAttempt and adapter.snapshot_file and adapter.audit_inventory
+    model = module.SyntheticAttempt.snapshot.__globals__["r08"].model
+    assert model.Attempt._bind.__globals__ is vars(model)
+    assert vars(model)["snapshot"] is module.snapshot
+    assert module.documents.__globals__["b"].PROFILE["steps"] == 8
+    with TemporaryDirectory(dir="[privates flüchtiges Prüfmedium]") as tmp:
+        root = Path(tmp)
+        info = os.statvfs(root)
+        assert info.f_bavail*info.f_frsize >= a.C.free and info.f_favail >= 1024
+        assert not any(root.iterdir())
+        logs = root/"logs"
+        logs.mkdir(mode=0o700)
+        path = logs/"synthetic.json"
+        module.append(path, b"{}\n")
+        for entry in (root, logs, path):
+            st = entry.lstat()
+            print(stat.filemode(st.st_mode), st.st_uid == os.getuid(), st.st_nlink)
+            assert st.st_uid == os.getuid()
+            if entry == path:
+                assert stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+                assert stat.S_IMODE(st.st_mode) == 0o600
+            else:
+                assert stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o700
+        with decision.private_root(logs) as (fd, _):
+            assert adapter.snapshot_file(fd, "synthetic.json", 4096)[0] == b"{}\n"
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(Delta)
+    names = ("chain binding once reservation birth_boundary independent_stop "
+             "commit_boundary duplicate prefix closure confirmation deadline closed_target")
+    assert sorted(case.id().split(".")[-1] for case in suite) == sorted(
+        "test_"+name for name in names.split())
+    print("Selected", suite.countTestCases(), "D methods", flush=True)
+    return suite
+
+
+def main():
+    suite = preflight()
+    result = unittest.TextTestRunner(verbosity=2, failfast=True).run(suite)
+    sys.exit(0 if result.wasSuccessful() else 1)

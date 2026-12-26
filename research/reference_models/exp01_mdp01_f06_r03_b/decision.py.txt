@@ -1,0 +1,186 @@
+SBC-07 · STATISCHE LESEFASSUNG · KEIN AUSFÜHRUNGSPFAD
+Historische Quelle decision.py · technische Durchsicht des Offline-Modells.
+Quellenpins beziehen sich auf die historische Fassung. Keine Zulassung und kein Startrecht.
+
+"""Fixture-only R08-A observation and B2-R01 binding. No fork, terminal or wait call."""
+from contextlib import contextmanager
+from dataclasses import asdict
+import os
+import json
+from types import SimpleNamespace
+
+from .continuity import replay, sources, verified_rows, a, SECOND
+from .history import encode, require, sha
+
+
+def journal(run):
+    # Historical B2 counting fixture is an additional audit document.
+    records = []
+    head = sha(run.digest.encode())
+    count = 0
+    for step in range(1, 9):
+        head = sha(encode(dict(step=step, previous=head, observation=step % 3)))
+        count += step % 3
+        records.extend([dict(commit=head), dict(update=head, model=sha(encode(dict(count=count))))])
+    return encode(records + [dict(checkpoint=head, count=count)])
+
+
+@contextmanager
+def private_root(path, **kwargs):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        yield fd, {"path": str(path)}
+    finally:
+        os.close(fd)
+
+
+def inventory(run):
+    s = run.session
+    require(s.binding_raw == run.raw_binding and sources() == run.anchor.source
+            and sha(encode(asdict(run.plan))) == run.seal
+            and a.assess(run.anchor, run.plan, run.plan.closure.completed) is a.Status.SYNTHETIC, "anchor changed")
+    replay(run)
+    return sha(encode(dict(approval=run.digest, session=s.session, manifest=run.manifest,
+                           binding=s.binding, checkpoint=s.checkpoint_anchor,
+                           model=s.state.fingerprint(), head=s.state.head,
+                           events=run.events, transport=run.wire, plan=run.seal,
+                           rows=[sha(row[1]) for row in verified_rows(run, 8)])))
+
+
+def files(run):
+    entries = {}
+    for folder in (run.session.evidence.root, run.logs):
+        for path in sorted(folder.rglob("*")):
+            require(not path.is_symlink(), "redirected evidence")
+            if path.is_file():
+                with private_root(path.parent) as (fd, _):
+                    raw, key = run.c.snapshot_file(fd, path.name, 131072)
+                entries[str(path.relative_to(run.root))] = [sha(raw), key]
+    for name in ("attempt",):
+        with private_root(run.root) as (fd, _):
+            raw, key = run.c.snapshot_file(fd, name, 4096)
+        entries[name] = [sha(raw), key]
+    return sha(encode(entries))
+
+
+def outer_wait(run):
+    frame = next(x for x in run.plan.frames if x.phase == "decision")
+    entry, = frame.exits
+    parent, = [member.task for member in frame.members if member.task.birth == entry.reaper_birth]
+    require(entry.reaper_birth == parent.birth and entry.waited is True and entry.eof is True
+            and entry.pidfd is True and entry.released is True, "wait provenance")
+    return (entry.task.tid, entry.status), frame.at / SECOND, dict(
+        pid=entry.task.tid, birth=entry.task.birth, parent=parent.tid,
+        parent_birth=parent.birth, generation=run.anchor.objects[3].generation)
+
+
+def handoff(run, case, attempt):
+    b2, c = run.b2, run.c
+    start = run.start
+    cutoff = c.r02.Lease(start).total
+    run.slot = run.logs / ("f05-" + b2.synthetic_id.RUN_ID)
+    run.slot.mkdir(mode=0o700)
+    evidence = run.root / "audit"
+    evidence.mkdir(mode=0o700)
+    run.binding = {"evidence": {"path": str(evidence)}}
+    documents = b2.documents
+    documents.__globals__.update(NONCE=run.anchor.run[:32], DATA_ID=run.identity)
+    console = json.loads(documents(evidence, run.anchor.t0 // 1_000_000))
+    folder, = evidence.iterdir()
+    writer, audit = [phase["message"] for phase in console["phases"]]
+    writer["model"] = run.session.state.fingerprint()
+    writer["terminal_sha256"] = run.session.state.head
+    writer["process_sha256"] = []
+    exchanges = iter(run.wire)
+    for index, frame in enumerate((f for f in run.plan.frames if f.phase == "exchange"), 1):
+        packet = encode(dict(plan=run.seal, serial=frame.serial, exchange=next(exchanges)))
+        (folder / f"process/process-{index:02d}.json").write_bytes(packet)
+        writer["process_sha256"].append(sha(packet))
+    audit.update(model=writer["model"], checkpoint_sha256=run.session.checkpoint_anchor)
+    facts = encode({key: value for key, value in audit.items() if key != "audit_sha256"})
+    (folder / "f04-audit.json").write_bytes(facts)
+    audit["audit_sha256"] = sha(facts)
+    publication = console.pop("publication")
+    closure = encode(console | dict(status="OBSERVED_COMPLETE"))
+    (folder / "f04-closure.json").write_bytes(closure)
+    publication["message"]["sha256"] = sha(closure)
+    console = encode(console | dict(publication=publication))
+    chain = inventory(run)
+    run.b2.append(next(evidence.glob("*/data/*")) / "chain.json", encode(dict(chain=chain)))
+    run.b2.append(run.logs / "synthetic.json", journal(run))
+    run.argv = SimpleNamespace(approval_id=b2.synthetic_id.RUN_ID, approval_sha256=run.digest)
+    with private_root(run.logs) as (fd, _):
+        raw, key = c.snapshot_file(fd, "synthetic.json", 4096)
+    b2.replay(run.digest, raw)
+    attempt.ledger = (sha(raw), key)
+    attempt.owner, attempt.owner_raw = run.owner, run.approval
+    attempt.consumption, attempt.start = run.consumption, start
+    first = encode(dict(status="AUDITED", exitcode=0, t0=start, cutoff=cutoff,
+                        waited=start, closed=run.now / SECOND, chain=chain))
+    initial = first + encode(dict(acceptance="CLAIMED", outer_exit=0,
+                                  consumption_sha256=sha(run.consumption)))
+    contents = {"consumed.json": run.consumption, "f04.jsonl": console, "f04.exit": b"0\n",
+                "f04.stderr": b"", c.RESULT: initial}
+    require(contents.keys() == c.b.SLOTS.keys(), "slot coverage")
+    for slot, raw in contents.items():
+        path = run.slot / slot
+        path.touch(mode=0o600, exist_ok=False)
+        path.write_bytes(raw)
+    attempt.before = b2.snapshot(run, c)
+    waited, observed, observer = outer_wait(run)
+    proposal = dict(audit_inventory_sha256=attempt.before[1],
+                    closure_sha256={k: sha(first if k == c.RESULT else raw)
+                                    for k, raw in contents.items()},
+                    run_id=run.argv.approval_id, approval_sha256=run.digest,
+                    boot=run.anchor.boot, observer=observer, prior_hold=False,
+                    outer_exit=0, t0=start, cutoff=cutoff)
+    attempt.challenge = sha(encode(proposal))
+    with (run.slot / c.RESULT).open("ab") as stream:
+        stream.write(encode(dict(acceptance="VERIFIED", operator=proposal,
+                                 operator_sha256=attempt.challenge)))
+        stream.flush()
+        os.fsync(stream.fileno())
+    run.now = run.plan.closure.completed
+    attempt.waited = waited
+    run.private_seal = files(run)
+    run.hook(run, "outer")
+    require(outer_wait(run) == (waited, observed, observer), "exit drift")
+    require(attempt.waited == waited and attempt.used and run.state == "ACTIVE", "foreign wait")
+    attempt._bind(run, c, waited[0], observed)
+
+
+def complete(run, operator):
+    b2, c = run.b2, run.c
+    run.private_root = private_root
+    run.c.b.private_root = private_root
+    case = SimpleNamespace(f=run)
+    run.observer = attempt = b2.SyntheticAttempt(case)
+    attempt.used = True
+    attempt.state = "CONSUMED"
+
+    def verify():
+        require(run.state in ("ACTIVE", b2.ACCEPTED)
+                and run.start == run.anchor.t0 / SECOND
+                and run.now >= run.plan.closure.completed
+                and run.now <= run.plan.closure.trigger + 60 * SECOND
+                and not run.hold.exists(), "stopped or late")
+        require(inventory(run) == run.closed and files(run) == run.private_seal, "inventory drift")
+
+    def snapshot():
+        verify()
+        return original()
+
+    def confirm(challenge):
+        run.hook(run, "challenge")
+        verify()
+        answer = operator(challenge)
+        run.hook(run, "answered")
+        return answer
+
+    attempt.operator = confirm
+    original = attempt.snapshot
+    attempt.snapshot = snapshot
+    run.closed = inventory(run)
+    handoff(run, case, attempt)
+    require(attempt.state == b2.ACCEPTED and attempt.review(), "local decision")
+    run.state = b2.ACCEPTED

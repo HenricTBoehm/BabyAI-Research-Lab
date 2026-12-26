@@ -1,0 +1,40 @@
+SBC-07 · STATISCHE LESEFASSUNG · KEIN AUSFÜHRUNGSPFAD
+Historische Quelle test_qualification.py · technische Durchsicht des Offline-Modells.
+Quellenpins beziehen sich auf die historische Fassung. Keine Zulassung und kein Startrecht.
+
+"""Additional synthetic package A vectors."""
+from dataclasses import replace
+import unittest
+
+from .qualification import Status, assess, operational_start
+from .synthetic import binding, receipt
+from .test_profile import charge, phase_at, post
+
+
+class Qualification(unittest.TestCase):
+    def setUp(self):
+        self.anchor = binding(8, True)
+        self.sample = receipt(self.anchor)
+        self.now = self.sample.closure.completed
+
+    def test_complete(self):
+        self.assertIs(assess(self.anchor, self.sample, self.now), Status.SYNTHETIC)
+
+    def test_future_cause(self):
+        bad = post(self.sample, causes=(self.sample.closure.trigger, self.now + 1))
+        self.assertIs(assess(self.anchor, bad, self.now), Status.HOLD)
+
+    def test_cpu_jump(self):
+        frame = self.sample.frames[3]
+        first, *others = frame.members
+        member = replace(first, cpu_ns=frame.at - self.sample.frames[2].at + 1)
+        bad = phase_at(self.sample, frame, members=(member, *others))
+        self.assertIs(assess(self.anchor, bad, self.now), Status.HOLD)
+
+    def test_short_final(self):
+        bad = charge(self.sample, "final", retained=4095)
+        self.assertIs(assess(self.anchor, bad, self.now), Status.HOLD)
+
+    def test_activation(self):
+        with self.assertRaises(PermissionError):
+            operational_start()

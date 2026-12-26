@@ -1,0 +1,81 @@
+SBC-07 · STATISCHE LESEFASSUNG · KEIN AUSFÜHRUNGSPFAD
+Historische Quelle history.py · technische Durchsicht des Offline-Modells.
+Quellenpins beziehen sich auf die historische Fassung. Keine Zulassung und kein Startrecht.
+
+"""Source-bound pure adapters. Never import the launcher or execute a test driver."""
+import ast
+import json
+import math
+import os
+import re
+import stat
+from dataclasses import dataclass
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import patch
+
+from ..exp01_mdp01_f05_r02 import bindings as b
+
+
+HERE = Path(__file__).resolve().parent
+MODELS = HERE.parent
+encode, sha, require = b.canonical, b.sha, b.require
+
+
+def definitions(path, names, **dependencies):
+    """Compile named historical definitions verbatim, omitting module startup."""
+    tree = ast.parse(path.read_bytes(), filename=str(path))
+    wanted = set(names.split())
+    tree.body = [node for node in tree.body
+                 if isinstance(node, (ast.ClassDef, ast.FunctionDef)) and node.name in wanted]
+    require({node.name for node in tree.body} == wanted, "historical definitions")
+    scope = dict(json=json, os=os, math=math, stat=stat, re=re, dataclass=dataclass, Path=Path,
+                 require=require, sha=sha, encode=encode, b=b, **dependencies)
+    # R01 captures the parent's actual observation by replacing model.snapshot
+    # for the duration of _bind. The module namespace must also be its globals.
+    module = ModuleType(path.stem)
+    module.__dict__.update(scope)
+    exec(compile(tree, str(path), "exec"), module.__dict__)
+    return module
+
+
+def offline(clock):
+    """Per-fixture globals keep the synthetic clock and evidence source isolated."""
+    r02 = MODELS / "exp01_mdp01_f05_r02"
+    lease = definitions(r02 / "supervision.py", "Lease", PROFILE=b.PROFILE).Lease
+    r06 = MODELS / "exp01_mdp01_f05_r04_r06"
+    driver = r06 / "launcher.py"
+    stage = next(n.value.value for n in ast.parse(driver.read_bytes()).body
+                 if isinstance(n, ast.Assign) and n.targets[0].id == "STAGE_SHA")
+    local = SimpleNamespace(**vars(b))
+    local.mount_id = lambda fd: os.fstat(fd).st_dev
+    c = definitions(driver, "document seconds file_identity snapshot_file integer hash_value audit_inventory",
+                    STAGE_SHA=stage, DIGEST=r"[a-f0-9]{64}", r02=clock)
+    c.RESULT = "r02-result.json"
+    c.STAGE_SHA = stage
+    c.b = local
+    c.r02 = SimpleNamespace(Lease=lease, boot=lambda: clock.now / 10**9,
+                            boot_id=lambda: clock.anchor.boot)
+    observer = MODELS / "exp01_mdp01_f05_r04_r08_a/observer.py"
+    model = definitions(observer, "Attempt snapshot", patch=patch)
+    source = MODELS / "exp01_mdp01_b2_f01_r01/contract.py"
+    constants = {node.targets[0].id: node.value.value
+                 for node in ast.parse(source.read_bytes()).body
+                 if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)}
+    require(constants.keys() >= {"OWNER", "REVIEW", "RISK", "ACCEPTED"}, "B2 pins")
+    module = definitions(source, "SyntheticAttempt unique forbidden replay append operational_start",
+                         r08=SimpleNamespace(model=model, r=SimpleNamespace(RUN_ID='test-r06')), c=c, patch=patch, **constants)
+    module.synthetic_id = module.r08.r
+    require(model.Attempt._bind.__globals__ is vars(model), "observer namespace")
+    module.snapshot = model.snapshot
+    module.documents = definitions(r06 / "test_closure.py", "documents put", c=c).documents
+    module.documents.__globals__["b"] = local
+    return module, c
+
+
+def strict(module, raw):
+    require(type(raw) is bytes, "raw evidence required")
+    value = json.loads(raw.decode("utf-8"), object_pairs_hook=module.unique,
+                       parse_constant=module.forbidden, parse_float=module.forbidden)
+    require(encode(value) == raw, "noncanonical evidence")
+    return value

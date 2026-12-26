@@ -1,0 +1,215 @@
+SBC-07 · STATISCHE LESEFASSUNG · KEIN AUSFÜHRUNGSPFAD
+Historische Quelle test_integration.py · technische Durchsicht des Offline-Modells.
+Quellenpins beziehen sich auf die historische Fassung. Keine Zulassung und kein Startrecht.
+
+"""Named offline package B vectors. One disposable private root per invocation."""
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from .continuity import Attempt, operational_start, C, store, verified_rows, replay
+from .history import sha, strict
+
+
+def confirm(challenge):
+    return b"CONFIRM " + sha(challenge).encode()
+
+
+class Integration(unittest.TestCase):
+    def fixture(self, hook=lambda r, name: None):
+        folder = TemporaryDirectory(prefix="package-b-")
+        self.addCleanup(folder.cleanup)
+        return Attempt(Path(folder.name), hook)
+
+    def accepted(self, run):
+        state = run.execute(confirm)
+        if state != run.b2.ACCEPTED:
+            raise run.error
+        self.assertTrue(run.observer.review())
+
+    def blocked(self, point, alter):
+        reached = []
+        def inject(run, name):
+            if name == point and not reached:
+                reached.append(name)
+                alter(run)
+
+        run = self.fixture(inject)
+        self.assertEqual(run.execute(confirm), "HOLD")
+        if not reached:
+            raise run.error
+        self.assertTrue(run.hold.exists())
+        self.assertFalse((run.root / "decision").exists())
+        return run
+
+    def test_chain(self):
+        run = self.fixture()
+        self.accepted(run)
+        self.assertEqual((run.updates, run.synced, run.session.state.steps), (8, 8, 8))
+        self.assertEqual(len(verified_rows(run, 8)), 8)
+        self.assertEqual(run.session.supervision.t0, run.anchor.t0)
+        self.assertEqual(len(run.wire), 16)
+        self.assertEqual(run.observer.waited, (run.plan.frames[-3].exits[0].task.tid, 0))
+        self.assertIn(b"synthetic", run.observer.history)
+        replay(run)
+        with self.assertRaises(RuntimeError):
+            run.observer.qualify(confirm)
+
+    def test_admission_once(self):
+        run = self.blocked("dispatch", lambda r: r.admit())
+        self.assertEqual(len(run.wire), 0)
+        self.assertEqual(run.execute(confirm), "HOLD")
+        self.assertEqual(Attempt(run.root).execute(confirm), "HOLD")
+
+    def test_foreign_anchor(self):
+        for key in ("run", "profile", "source", "boot", "invocation"):
+            with self.subTest(key=key):
+                run = self.blocked("consume", lambda r: setattr(
+                    r, "anchor", replace(r.anchor, **{key: "a"*64})))
+                self.assertIsNone(run.session)
+
+    def test_domains(self):
+        for field in ("generation", "inode"):
+            def swap(r):
+                nodes = list(r.anchor.objects)
+                nodes[2] = replace(nodes[2], **{field: getattr(nodes[5], field)})
+                r.anchor = replace(r.anchor, objects=tuple(nodes))
+            with self.subTest(field=field):
+                self.blocked("consume", swap)
+
+    def test_origin(self):
+        self.blocked("writer", lambda r: setattr(r, "start", 2))
+
+    def test_stop(self):
+        for point in ("consume", "writer", "dispatch", "prepare", "commit", "committed",
+                      "before-update", "update", "checkpoint"):
+            with self.subTest(point=point):
+                run = self.blocked(point, lambda r: r.stop())
+                self.assertEqual(run.updates, int(point == "checkpoint"))
+
+    def test_resources(self):
+        self.blocked("dispatch", lambda r: setattr(r, "reserved", False))
+        self.blocked("prepare", lambda r: setattr(r, "sql_left", 0))
+        self.blocked("send", lambda r: setattr(r, "now", r.anchor.t0+C.work_ns))
+        self.blocked("answered", lambda r: setattr(r, "now", r.anchor.t0+C.total_ns))
+
+    def test_gate(self):
+        for field in ("synced", "updates"):
+            with self.subTest(field=field):
+                run = self.blocked("before-update", lambda r: setattr(r, field, int(field == "updates")))
+                self.assertEqual(run.session.state.steps, 0)
+
+    def test_receipt(self):
+        def change(r):
+            receipt = r.session._writer.receipt
+            r.session._writer.receipt = replace(receipt, manifest=r.identity)
+        self.assertEqual(self.blocked("before-update", change).updates, 0)
+
+    def test_raw(self):
+        run = self.fixture()
+        for raw in (b'{"k":1,"k":2}\n', b'{"a":1.0}\n', b'{} ', b'{"a":NaN}\n',
+                    b'{"x":0, "a":1}\n', b'\xff'):
+            with self.subTest(raw=raw), self.assertRaises((ValueError, RuntimeError)):
+                strict(run.b2, raw)
+
+    def test_detached(self):
+        for damage in ("delete", "append"):
+            def alter(r):
+                e = r.session.evidence
+                path = e.journal_root / e.journal.RECEIPTS / "0001.json"
+                if damage == "delete":
+                    path.unlink()
+                else:
+                    path.write_bytes(path.read_bytes() + b"\n")
+            with self.subTest(damage=damage):
+                self.assertEqual(self.blocked("before-update", alter).updates, 0)
+
+    def test_session_manifest(self):
+        def swap(r):
+            r.manifest, r.identity = r.identity, r.manifest
+        self.assertEqual(self.blocked("before-update", swap).updates, 0)
+
+    def test_checkpoint(self):
+        def partial(r):
+            path = r.session.evidence.root / store.checkpoint_name(1)
+            path.write_bytes(path.read_bytes()[:-1])
+        self.assertEqual(self.blocked("published", partial).updates, 1)
+
+    def test_wait(self):
+        for fake in (None, (1, 0), (903, False), (903, 9)):
+            with self.subTest(wait=fake):
+                self.blocked("outer", lambda r: setattr(r.observer, "waited", fake))
+
+    def test_publisher(self):
+        def leak(r):
+            frames = list(r.plan.frames)
+            i = next(i for i, frame in enumerate(frames) if frame.phase == "publish-release")
+            frames[i] = replace(frames[i], exits=(replace(frames[i].exits[0], eof=False),))
+            r.plan = replace(r.plan, frames=tuple(frames))
+        self.blocked("consume", leak)
+
+    def test_answer(self):
+        def change(r):
+            (r.slot / "f04.stderr").write_bytes(b"drift")
+        self.blocked("answered", change)
+
+    def test_latched(self):
+        run = self.fixture()
+        run.stop()
+        self.assertEqual(run.execute(confirm), "HOLD")
+        self.assertIsNone(run.session)
+
+    def test_custody(self):
+        run = self.fixture()
+        self.accepted(run)
+        (run.logs / "synthetic.json").write_bytes(b"[]\n")
+        self.assertFalse(run.observer.review())
+        self.assertTrue((run.root / "loss").is_file())
+        self.assertFalse(run.observer.review())
+
+    def test_disabled(self):
+        with self.assertRaises(PermissionError):
+            operational_start()
+
+    def test_gate_before_writer(self):
+        def absent(r):
+            r.session._writer.original.confirm = lambda *args: None
+        self.assertEqual(self.blocked("commit", absent).updates, 0)
+
+    def test_missing_sync(self):
+        def absent(r):
+            r.session.evidence.sync_commit = lambda n: None
+        self.assertEqual(self.blocked("sync", lambda r: r.stop()).updates, 0)
+        self.assertEqual(self.blocked("committed", absent).updates, 0)
+
+    def test_b2_journal(self):
+        def rewrite(r):
+            path = r.logs / "synthetic.json"
+            path.write_bytes(b'[{"commit":0,"commit":0}]\n')
+        self.blocked("answered", rewrite)
+
+    def test_prior_before_decision(self):
+        self.blocked("challenge", lambda r: r.stop())
+
+    def test_changed_operator(self):
+        run = self.fixture()
+        self.assertEqual(run.execute(lambda _challenge: b"CONFIRM"), "HOLD")
+        self.assertTrue(hasattr(run.observer, "anchor"))
+        self.assertFalse((run.root / "decision").exists())
+
+    def test_denied_reply(self):
+        self.blocked("answered", lambda r: setattr(r.observer, "waited", (0, 0)))
+
+    def test_byte_budget(self):
+        def extra(r):
+            writes = r.plan.ledger.writes
+            tail = replace(writes[-1], requested=writes[-1].requested + 1)
+            r.plan = replace(r.plan, ledger=replace(r.plan.ledger, writes=writes[:-1]+(tail,)))
+        self.blocked("consume", extra)
+
+    def test_lost_origin(self):
+        self.blocked("answered", lambda r: setattr(r, "start", 2))
+
+    def test_challenge_slot(self):
+        self.blocked("answered", lambda r: (r.slot / "f04.exit").unlink())

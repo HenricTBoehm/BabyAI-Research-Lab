@@ -1,0 +1,7 @@
+research/ECA-01-EXP-01-MDP01-F06-R03-D-Dual-Domain-Synthetic-Integration-Qualification-v0.1.0.md
+research/reference_models/exp01_mdp01_f06_r03_d/AUSGANG.sha256
+research/reference_models/exp01_mdp01_f06_r03_d/POSITIVE-LIST.txt
+research/reference_models/exp01_mdp01_f06_r03_d/README.md
+research/reference_models/exp01_mdp01_f06_r03_d/SHA256SUMS
+research/reference_models/exp01_mdp01_f06_r03_d/integration.py
+research/reference_models/exp01_mdp01_f06_r03_d/test_delta.py

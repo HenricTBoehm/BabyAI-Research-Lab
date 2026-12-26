@@ -1,0 +1,28 @@
+SBC-07 · STATISCHE LESEFASSUNG · KEIN AUSFÜHRUNGSPFAD
+Historische Quelle qualify.py · technische Durchsicht des Offline-Modells.
+Quellenpins beziehen sich auf die historische Fassung. Keine Zulassung und kein Startrecht.
+
+"""Load D's pinned suite in a private module with the R01 relative import."""
+from hashlib import sha256
+from pathlib import Path
+from types import ModuleType
+
+from .integration import Session
+
+
+def suite_module():
+    path = Path(__file__).resolve().parent.parent / "exp01_mdp01_f06_r03_d/test_delta.py"
+    source = path.read_bytes()
+    if sha256(source).hexdigest() != "9724022f4ce58eeb8a1938ac73ece1f39f753f2502965d399ea4ec567a200c7f":
+        raise RuntimeError("unbound D suite")
+    suite = ModuleType(__package__ + ".test_delta")
+    suite.__package__ = __package__
+    suite.__file__ = str(path)
+    exec(compile(source, str(path), "exec"), vars(suite))
+    if suite.Session is not Session or suite.Probe.__bases__ != (Session,):
+        raise RuntimeError("wrong integration candidate")
+    return suite
+
+
+if __name__ == "__main__":
+    suite_module().main()

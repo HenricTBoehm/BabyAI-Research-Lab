@@ -1,0 +1,316 @@
+SBC-07 · STATISCHE LESEFASSUNG · KEIN AUSFÜHRUNGSPFAD
+Historische Quelle test_profile.py · technische Durchsicht des Offline-Modells.
+Quellenpins beziehen sich auf die historische Fassung. Keine Zulassung und kein Startrecht.
+
+"""Only R03-A vectors. No discovery, drivers or historical test imports."""
+from dataclasses import replace
+import unittest
+
+from ..exp01_mdp01_f05_r04_r08_b01.contract import PROFILE, PROFILE_SHA as OLD, Status
+from .adapter import assess, hierarchy
+from .contract import (
+    C, CONTROL, FALLBACK, MIB, PROFILE_SHA, SECOND, WORKLOAD,
+    inventory, totals,
+)
+from .synthetic import binding, receipt, token
+
+
+def edited(items, i, value):
+    values = list(items)
+    values[i] = value
+    return tuple(values)
+
+
+def phase(e, name, **changes):
+    i = next(i for i, f in enumerate(e.frames) if f.phase == name)
+    return replace(e, frames=edited(e.frames, i, replace(e.frames[i], **changes)))
+
+
+def get(e, name):
+    return next(f for f in e.frames if f.phase == name)
+
+
+def member(e, name, i, **changes):
+    group = get(e, name).members
+    return phase(e, name, members=edited(group, i, replace(group[i], **changes)))
+
+
+def post(e, **changes):
+    return replace(e, closure=replace(e.closure, **changes))
+
+
+def books(e, **changes):
+    return replace(e, ledger=replace(e.ledger, **changes))
+
+
+def charge(e, target, **changes):
+    writes = e.ledger.writes
+    i = next(i for i, w in enumerate(writes) if w.slot == target)
+    return books(e, writes=edited(writes, i, replace(writes[i], **changes)))
+
+
+class ProfileCases(unittest.TestCase):
+    def setUp(self):
+        self.a = binding(helper=True)
+        self.e = receipt(self.a)
+
+    def rejected(self, bad):
+        self.assertIs(assess(self.a, bad, self.e.closure.completed), Status.HOLD)
+
+    def test_sums(self):
+        self.assertEqual((PROFILE.tasks, PROFILE.group_bytes, PROFILE.total_as_bytes),
+                         (8, 384*MIB, 2048*MIB))
+        self.assertNotEqual(OLD, PROFILE_SHA)
+        self.assertEqual(totals(), dict(tasks=11, memory=384*MIB, va=2048*MIB, cpu_us=100000,
+                         allocated=122*MIB, retained=1111040, files=174, peak=51573791,
+                         peak_files=432, scratch_residual=192*MIB, wire=262144, transport=458880))
+        self.assertEqual([sum(n for _, n in inventory(s)) for s in (1, 8, 32)],
+                         [349184, 521216, 1111040])
+        self.assertEqual([len(inventory(s)) for s in (1, 8, 32)], [19, 54, 174])
+        self.assertEqual((C.launches, C.integrated_starts, C.historical_starts), (64, 16, 20))
+
+    def test_positive(self):
+        for steps in (1, 8):
+            for helper in (False, True):
+                with self.subTest(steps=steps, helper=helper):
+                    a = binding(steps, helper)
+                    e = receipt(a)
+                    self.assertIs(assess(a, e, e.closure.completed), Status.SYNTHETIC)
+                    counts = [(f.control.tasks, f.fallback.tasks, f.workload.tasks) for f in e.frames]
+                    self.assertIn((5, 1, 0), counts)
+                    self.assertIn((4, 1, 5), counts)
+                    self.assertEqual(max(map(sum, counts)), 10 + int(helper))
+                    self.assertEqual(sum(f.phase == "launch" for f in e.frames), 2*steps)
+                    self.assertEqual(sum(f.phase == "publish" for f in e.frames), 1)
+
+    def test_session_binding(self):
+        a = self.a
+        for key in ("run", "boot", "invocation", "challenge", "source", "profile"):
+            with self.subTest(key=key):
+                self.rejected(replace(self.e, anchor=replace(a, **{key: token(99)})))
+        for key, value in (("mount", True), ("t0", a.t0+1), ("steps", 32), ("helper", 1)):
+            with self.subTest(key=key):
+                self.rejected(replace(self.e, anchor=replace(a, **{key: value})))
+        self.rejected(replace(self.e, origin="target"))
+        self.rejected(phase(self.e, "audit", anchor=replace(a, objects=a.objects[:-1])))
+        self.rejected(post(self.e, anchor=replace(a, run=token(81))))
+
+    def test_invalid_trusted_chain(self):
+        a = self.a
+        for i, node in enumerate(a.objects):
+            cases = [replace(node, parent=node.inode), replace(node, inode=True),
+                     replace(node, controllers=()), replace(node, exclusive=False),
+                     replace(node, shared_oom=True), replace(node, throttled=True)]
+            for key, value in (("tasks", node.limit.tasks+1), ("memory", node.limit.memory+1),
+                               ("memory", node.limit.memory-1), ("quota_us", node.limit.quota_us+1),
+                               ("period_us", 99999), ("burst", 1), ("swap", 1), ("zswap", 1)):
+                cases.append(replace(node, limit=replace(node.limit, **{key: value})))
+            for other in cases:
+                with self.subTest(node=i, other=other):
+                    b = replace(a, objects=edited(a.objects, i, other))
+                    with self.assertRaises(ValueError):
+                        hierarchy(b)
+                    self.assertIs(assess(b, replace(self.e, anchor=b), self.e.closure.completed),
+                                  Status.HOLD)
+        for nodes in (a.objects[1:], a.objects + a.objects[:1],
+                      edited(a.objects, 5, replace(a.objects[5], inode=a.objects[4].inode)),
+                      edited(a.objects, 5, replace(a.objects[5], generation=a.objects[4].generation))):
+            b = replace(a, objects=nodes)
+            self.assertIs(assess(b, replace(self.e, anchor=b), self.e.closure.completed), Status.HOLD)
+
+    def test_replacement_at_constant_path(self):
+        for i, node in enumerate(self.a.objects):
+            for changed in (replace(node, inode=919), replace(node, generation=token(56))):
+                a = replace(self.a, objects=edited(self.a.objects, i, changed))
+                self.rejected(phase(self.e, "drain", anchor=a))
+
+    def test_capacity_and_roles(self):
+        e = self.e
+        peak = get(e, "measure").members
+        self.assertEqual(len(peak), 11)
+        for label, when, extra in (
+                ("twelfth", "measure", peak[-1]),
+                ("fallback twice", "writer", peak[1]),
+                ("sixth W", "exchange", peak[5]),
+                ("audit with helper", "audit", peak[-1]),
+                ("publisher before wait", "audit", get(e, "publish").members[-1]),
+                ("thread", "exchange", replace(peak[5], task=replace(peak[5].task, role="thread")))):
+            with self.subTest(label=label):
+                self.rejected(phase(e, when, members=get(e, when).members + (extra,)))
+        self.rejected(member(e, "measure", 1, domain=CONTROL))
+        self.rejected(member(e, "measure", -1, domain=WORKLOAD))
+        self.rejected(member(e, "exchange", 5, domain=FALLBACK))
+        self.rejected(member(e, "exchange", 4, parent_birth=0))
+        self.rejected(phase(e, "audit", members=peak[:5] + peak[5:6]))
+        self.rejected(phase(e, "drain", members=peak))
+        self.rejected(phase(e, "exchange", members=peak[:9]))
+        self.rejected(phase(e, "writer", members=get(e, "writer").members[:-1]))
+
+    def test_first_image_and_va(self):
+        e = self.e
+        peak = get(e, "measure")
+        for i, m in enumerate(peak.members):
+            t = m.task
+            with self.subTest(role=t.role):
+                for change in (dict(initial_bytes=t.hard_as+1), dict(prebound=False),
+                               dict(inherited=False), dict(core=1), dict(cpu_limit_s=m.cpu_limit_s+1),
+                               dict(cpu_ns=-1), dict(cpu_ns=m.cpu_limit_s*SECOND+1)):
+                    self.rejected(member(e, "measure", i, **change))
+                for task in (replace(t, hard_as=t.hard_as+1), replace(t, soft_as=t.soft_as-1),
+                             replace(t, tgid=1), replace(t, birth=t.birth+1), replace(t, tid=True)):
+                    self.rejected(member(e, "measure", i, task=task))
+        self.assertEqual([x.task.hard_as//MIB for x in peak.members],
+                         [128]*5 + [256] + [128]*5)
+        self.assertEqual([x.cpu_limit_s for x in peak.members], [120]*6 + [8]*4 + [120])
+        self.rejected(member(e, "measure", 10, task=replace(peak.members[10].task,
+                                                            tid=901, tgid=901)))
+
+    def test_charges(self):
+        e = self.e
+        f = get(e, "measure")
+        for key in ("control", "fallback", "admin", "workload"):
+            sample = getattr(f, key)
+            for attr, value in (("tasks", sample.tasks+1), ("tasks", True), ("swap", 1),
+                                ("memory", sample.memory+1), ("memory", -1), ("memory", 0.0),
+                                ("oom", 1), ("zswap", 1), ("populated", False)):
+                with self.subTest(key=key, attr=attr, value=value):
+                    self.rejected(phase(e, "measure", **{key: replace(sample, **{attr:value})}))
+        self.rejected(phase(e, "measure", control=replace(f.control, memory=1)))
+        self.rejected(phase(e, "measure", fallback=replace(f.fallback, scratch=1)))
+        self.rejected(phase(e, "measure", workload=replace(f.workload, scratch=C.scratch+1)))
+        self.rejected(phase(e, "measure", stage_charge=C.stage+1))
+        self.rejected(phase(e, "measure", stage_charge=C.stage,
+                            workload=replace(f.workload, memory=C.stage, scratch=1)))
+        full = phase(e, "measure", stage_charge=C.stage, workload=replace(
+            f.workload, scratch=C.scratch, largest_file=C.scratch_file))
+        self.assertIs(assess(self.a, full, e.closure.completed), Status.SYNTHETIC)
+
+    def test_sequence_and_reaping(self):
+        e = self.e
+        self.rejected(replace(e, frames=e.frames[:-1]))
+        self.rejected(replace(e, frames=e.frames + e.frames[-1:]))
+        self.rejected(phase(e, "audit", sealed=False))
+        self.rejected(phase(e, "audit", serial=0))
+        self.rejected(phase(e, "audit", phase="publish"))
+        for f in e.frames:
+            if f.exits:
+                with self.subTest(phase=f.phase, serial=f.serial):
+                    self.rejected(phase_at(e, f, exits=()))
+        for key, value in (("status", 2), ("status", False), ("pidfd", False),
+                           ("waited", False), ("eof", False), ("released", False),
+                           ("reaper_birth", 0)):
+            out = get(e, "W-empty").exits[0]
+            self.rejected(phase(e, "W-empty", exits=(replace(out, **{key: value}),)))
+        self.rejected(phase(e, "W-empty", workload=replace(get(e, "W-empty").workload,
+                                                            populated=True)))
+        self.rejected(phase(e, "audit", workload=replace(get(e, "audit").workload, memory=1)))
+
+    def test_time(self):
+        e = self.e
+        end = e.closure
+        for name, changes in (
+                ("clock reset", dict(trigger=end.trigger+1)),
+                ("earlier", dict(causes=(end.trigger-1, end.trigger))),
+                ("absent", dict(causes=())), ("stop", dict(stop_requested=end.trigger+1)),
+                ("lock", dict(locked=end.trigger+1)), ("local", dict(local_done=end.trigger+3*SECOND+1)),
+                ("late", dict(completed=end.trigger+60*SECOND+1)),
+                ("escalation", dict(escalated=end.trigger+55*SECOND+1)),
+                ("handover", dict(takeover=end.completed))):
+            with self.subTest(name=name):
+                self.rejected(post(e, **changes))
+        self.rejected(phase(e, "writer", at=self.a.t0-1))
+        self.rejected(phase(e, "cleanup", at=self.a.t0+180*SECOND+1))
+        self.assertIs(assess(self.a, e, end.completed-1), Status.HOLD)
+        self.assertIs(assess(self.a, e, end.trigger+60*SECOND+1), Status.HOLD)
+        self.assertIs(assess(self.a, e, end.trigger+60*SECOND), Status.SYNTHETIC)
+        for label, delta in (("exchange", 3), ("drain", 5), ("tree-release", 3),
+                             ("publish-release", 120), ("decision", 60)):
+            start = get(e, label).serial
+            shifted = tuple(replace(f, at=f.at+delta*SECOND) if f.serial >= start else f
+                            for f in e.frames)
+            self.rejected(replace(e, frames=shifted))
+
+    def test_escalation_boundary(self):
+        e = self.e
+        end = e.closure
+        deadline = end.trigger + 60*SECOND
+        # The last observer is still charged exactly at D-5.
+        last = replace(e.frames[-1], at=deadline-5*SECOND)
+        delayed = replace(e, frames=e.frames[:-1]+(last,))
+        delayed = post(delayed, completed=deadline)
+        self.assertIs(assess(self.a, delayed, deadline), Status.HOLD)
+        escalated = post(delayed, escalated=last.at)
+        self.assertIs(assess(self.a, escalated, deadline), Status.SYNTHETIC)
+        self.assertIs(assess(self.a, post(delayed, escalated=last.at+1), deadline), Status.HOLD)
+        self.assertIs(assess(self.a, post(escalated, completed=deadline+1), deadline+1), Status.HOLD)
+
+    def test_external_closure(self):
+        end = self.e.closure
+        for key in ("outside", "counters", "readback", "fds_closed"):
+            self.rejected(post(self.e, **{key:False}))
+        for changes in (dict(removed=end.removed[::-1]), dict(removed=end.removed[:-1]),
+                        dict(empty_objects=()), dict(last_wait=replace(end.last_wait, waited=False)),
+                        dict(last_wait=get(self.e, "stop-release").exits[0])):
+            self.rejected(post(self.e, **changes))
+
+    def test_ledger(self):
+        e = self.e
+        b = e.ledger
+        for key, value in (("free_bytes", C.free-1), ("free_inodes", 1023), ("scratch_inode_cap", 0),
+                           ("scratch_inodes", 257), ("scratch_peak", C.scratch+1),
+                           ("scratch_largest", C.scratch_file+1), ("operations", ()),
+                           ("attempts", 9), ("dispatches", 33), ("commits", 0), ("updates", 2),
+                           ("probes", 1), ("outstanding", 2), ("attempts", True),
+                           ("frames", (2049,)*4), ("pipes", (4097,)*3), ("transport", ()),
+                           ("transport", ((2048,2048,2048,1025,1,1),)*2),
+                           ("operations", ((b.operations[0][0],5,0,0),) + b.operations[1:])):
+            with self.subTest(key=key):
+                self.rejected(books(e, **{key: value}))
+        for slot, cap in inventory(1):
+            with self.subTest(slot=slot):
+                self.rejected(charge(e, slot, requested=cap+1, retained=cap+1))
+                self.rejected(charge(e, slot, charged_before=False))
+        for slot, value in (("stage", C.stage+1), ("canary", 32), ("filters", 131073),
+                            ("db", -1), ("stdout", MIB), ("session", MIB), ("final", True)):
+            self.rejected(charge(e, slot, requested=value))
+        self.rejected(charge(e, "audit", owner="W"))
+        self.rejected(charge(e, "db", slot="unknown"))
+        self.rejected(books(e, writes=b.writes[:-1]))
+        self.rejected(books(e, writes=(b.writes[-1],) + b.writes))
+        self.rejected(books(e, writes=b.writes[::-1]))
+        # 510 failed full-size attempts plus the two original requests exhaust SQLite.
+        retry = replace(next(w for w in b.writes if w.slot == "db"), retained=0)
+        full = books(e, writes=(retry,)*510 + b.writes)
+        self.assertIs(assess(self.a, full, e.closure.completed), Status.SYNTHETIC)
+        self.rejected(books(e, writes=(replace(retry, requested=1),) + full.ledger.writes))
+
+    def test_controlled_bytes(self):
+        # A document can remain tiny while repeated writes exhaust the bucket.
+        e = self.e
+        b = e.ledger
+        for owner, names, name in (("A", dict(C.admin_slots), "stdout"),
+                                   ("W", dict(inventory(1)), "session")):
+            with self.subTest(owner=owner):
+                fixed = sum(w.requested for w in b.writes
+                            if w.slot in names and w.slot != name and
+                            (owner == "A" or w.slot not in dict(C.admin_slots) | {"db":0,"sidecar":0}))
+                if owner == "W":
+                    fixed += C.canary
+                boundary = charge(e, name, requested=MIB-fixed)
+                self.assertIs(assess(self.a, boundary, e.closure.completed), Status.SYNTHETIC)
+                self.rejected(charge(e, name, requested=MIB-fixed+1))
+        self.rejected(charge(e, "sidecar", retained=1))
+        self.rejected(books(e, writes=(b.writes[0],)*257 + b.writes[1:]))
+        self.rejected(books(e, writes=(b.writes[2],) + b.writes))
+        self.rejected(books(e, transport=((0, 2048, 2048, 1024, 1, 1),)*2))
+        self.rejected(books(e, transport=((2048, 2048, 2048, 1024, 1, 2),)*2))
+
+    def test_no_operational_status(self):
+        for bad in (None, {}, False, (), replace(self.e, frames=[])):
+            self.rejected(bad)
+        self.assertIs(assess(self.a, self.e, True), Status.HOLD)
+        self.assertIs(assess(self.a, self.e, self.e.closure.completed), Status.SYNTHETIC)
+
+
+def phase_at(e, f, **changes):
+    return replace(e, frames=edited(e.frames, f.serial, replace(f, **changes)))

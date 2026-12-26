@@ -1,0 +1,131 @@
+SBC-07 · STATISCHE LESEFASSUNG · KEIN AUSFÜHRUNGSPFAD
+Historische Quelle qualify.py · technische Durchsicht des Offline-Modells.
+Quellenpins beziehen sich auf die historische Fassung. Keine Zulassung und kein Startrecht.
+
+"""Load D's pinned suite in a private module with the R03 relative import."""
+import shutil
+import sys
+import unittest
+from hashlib import sha256
+from pathlib import Path
+from types import ModuleType
+
+from ..exp01_mdp01_f05_r02.bindings import Hold as StorageHold
+from ..exp01_mdp01_f05_r04_r08_b01.contract import Hold as ComparisonHold
+from .integration import Session, a
+
+
+def suite_module():
+    path = Path(__file__).resolve().parent.parent / "exp01_mdp01_f06_r03_d/test_delta.py"
+    source = path.read_bytes()
+    if sha256(source).hexdigest() != "9724022f4ce58eeb8a1938ac73ece1f39f753f2502965d399ea4ec567a200c7f":
+        raise RuntimeError("unbound D suite")
+    suite = ModuleType(__package__ + ".test_delta")
+    suite.__package__ = __package__
+    suite.__file__ = str(path)
+    exec(compile(source, str(path), "exec"), vars(suite))
+    if suite.Session is not Session or suite.Probe.__bases__ != (Session,):
+        raise RuntimeError("wrong integration candidate")
+
+    class ScopedProbe(suite.Probe):
+        """Route the writer fault after the proposal. Keep every C and B gate."""
+        def _handoff(self, run, name):
+            if name == "prepare" and self.session is None:
+                if self.point == "prepare":
+                    # This is an A setup frame, not the writer call.
+                    return Session._handoff(self, run, name)
+                if self.point == "phase-prepare":
+                    self.point = name
+            super()._handoff(run, name)
+
+    suite.Probe = ScopedProbe
+    return suite
+
+
+def resource_suite(original):
+    class Accounting(original.Delta):
+        """Use D's fault and durable denial checks. No extra positive run."""
+        def reject_charge(self, point, inject, updates=0, *, lost_prefix=False):
+            run = self.rejected(point, inject, updates)
+            if lost_prefix:
+                self.assertIs(type(run.error), StorageHold)
+                self.assertEqual(str(run.error), "lost storage prefix")
+            else:
+                self.assertIs(type(run.error), ComparisonHold)
+            self.assertFalse(run.finished)
+            self.assertEqual(len(run.prefixes), updates)
+            shutil.rmtree(run.root)
+
+        def test_early(self):
+            def cancel(run):
+                self.assertIsNone(run.session)
+                self.assertEqual(run.sql_left, a.C.sqlite)
+                run.sql_left = 0
+
+            run = self.rejected("phase-prepare", cancel)
+            self.assertEqual(run.wire, [])
+            self.assertIsNone(run.session)
+            shutil.rmtree(run.root)
+
+        def test_reset(self):
+            def restore(run):
+                print("observed at reserve-storage", run.sql_left, flush=True)
+                self.assertEqual(run.sql_left, 65_798_144)
+                self.assertEqual([x[0] for x in run.events].count("prepare"), 5)
+                run.sql_left = a.C.sqlite
+            self.reject_charge("reserve-storage", restore)
+
+        def test_double_debit(self):
+            def twice(run):
+                self.assertEqual(run.sql_left, 65_273_856)
+                prior = next(row for row in run.events if row[0] == "reserve-storage")
+                run.events.append(prior.copy())
+                run.sql_left -= 2*(run.cap["db"] + run.cap["sidecar"])
+            self.reject_charge("dispatch", twice)
+
+        def test_erased(self):
+            def erase(run):
+                row = next(row for row in run.events if row[0] == "reserve-storage")
+                run.events.remove(row)
+                run.sql_left += 2*(run.cap["db"] + run.cap["sidecar"])
+            self.reject_charge("dispatch", erase, lost_prefix=True)
+
+        def test_credit(self):
+            def release(run):
+                self.assertEqual(run.sql_left, 65_011_712)
+                run.sql_left += run.cap["db"] + run.cap["sidecar"]
+            self.reject_charge("commit", release)
+
+        def test_cumulative(self):
+            def drift(run):
+                print("observed at finish", run.sql_left, flush=True)
+                self.assertEqual(run.sql_left, 58_982_400)
+                self.assertEqual(run.updates, a.C.integrated_steps)
+                run.sql_left -= 1
+            self.reject_charge("finish", drift, a.C.integrated_steps)
+
+    # Select only the six local methods. D's original cases run once below.
+    return unittest.TestSuite(Accounting("test_"+n) for n in
+                              ("early", "reset", "double_debit", "erased", "credit", "cumulative"))
+
+
+def preflight():
+    original = suite_module()
+    suite = original.preflight()
+    additions = resource_suite(original)
+    suite.addTests(additions)
+    ids = [case.id() for case in suite]
+    if len(set(ids)) != 19 or len(ids) != 19:
+        raise RuntimeError("suite coverage")
+    print("R03 selection", len(ids), flush=True)
+    return suite
+
+
+def main():
+    suite = preflight()
+    result = unittest.TextTestRunner(verbosity=2, failfast=True).run(suite)
+    sys.exit(0 if result.wasSuccessful() else 1)
+
+
+if __name__ == "__main__":
+    main()

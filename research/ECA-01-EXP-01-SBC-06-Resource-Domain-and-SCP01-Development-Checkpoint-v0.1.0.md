@@ -1,0 +1,28 @@
+# SBC-06 · Resource Domain and SCP01 Development Checkpoint
+
+Lokale Vorlage zur Owner-Abnahme auf SBC-05, Commit `9d22b756c3895c5a05970ce473585062a2f15b7a`, Tree `00ec2353b6536509f673d21712f1e23e39a4dbf4`. Der Entwicklungsstand umfasst 344 unveränderte Pfade, acht Forschungsberichte und vier neue Konsolidierungsdokumente. Die [Matrix](ECA-01-EXP-01-SBC-06-Development-and-Readiness-Matrix-v0.1.0.md) bestimmt die Evidenzgrenzen. SBC-06 erteilt keine operative Freigabe und begründet keine neue qualifizierte Baseline. Commit und Push erfordern separate Owner-Entscheidungen.
+
+## Herkunft und Redaktion
+
+Die [Positivliste](ECA-01-EXP-01-SBC-06-Positive-File-List-v0.1.0.txt) nennt alle zwölf neuen Pfade. Das [Inventar](ECA-01-EXP-01-SBC-06-Source-Inventory-v0.1.0.sha256) bindet elf Publikationsdateien einschließlich Liste und beider Ergebnisberichte. Nur sein eigener Pfad ist ausgenommen. Die folgenden Links ordnen jedem gleichnamigen privaten Original seine Publikationsfassung zu. Historische Digestangaben in Berichten beziehen sich auf die damaligen Quellen. Lokale MDP01-Quellen und die SBC-05-Lesefassungen sind getrennt gebunden.
+
+| Bericht | SHA-256 Original | SHA-256 Veröffentlichung |
+|---|---|---|
+| [R02-Bounded-Process-Topology-Target-Probe-Plan](ECA-01-EXP-01-MDP01-F05-R04-R08-B01-R02-Bounded-Process-Topology-Target-Probe-Plan-v0.1.0.md) | `c4007d78201fa10e619178c46199715dd248962cac0d3c569926411aaf362979` | `c4007d78201fa10e619178c46199715dd248962cac0d3c569926411aaf362979` |
+| [R02-P1-Debian-Target-Qualification](ECA-01-EXP-01-MDP01-F05-R04-R08-B01-R02-P1-Debian-Target-Qualification-v0.1.0.md) | `b6fb2ae888bde7a1acfbd9afc1d3f3a183ec027b18d0101b27527d2c4790ee6d` | `f1b3b3b531797f92dd12aea9421c37a989b68968953b642399f26a8f3833e0dc` |
+| [R02-P1-Minimal-Administrative-Target-Provisioning-Preparation](ECA-01-EXP-01-MDP01-F05-R04-R08-B01-R02-P1-Minimal-Administrative-Target-Provisioning-Preparation-v0.1.0.md) | `a4ee550e7353e05105d116e436e3933dda21a259bf224714ffbc080e371fab9d` | `01ec1186069912b41f82ff6ba4e5c9dc8f528ffcfd5856f7785e0b2dcc5264f7` |
+| [R02-P2-Bounded-Process-Topology-Target-Probe-Plan](ECA-01-EXP-01-MDP01-F05-R04-R08-B01-R02-P2-Bounded-Process-Topology-Target-Probe-Plan-v0.1.0.md) | `63f34f8b3dad9586dece0d0c04642eef63fbba1429d91eeecde030d936e48cc0` | `63f34f8b3dad9586dece0d0c04642eef63fbba1429d91eeecde030d936e48cc0` |
+| [R02-P2-R01-Birth-Time-Resource-Enforcement-and-Independent-Stop-Binding](ECA-01-EXP-01-MDP01-F05-R04-R08-B01-R02-P2-R01-Birth-Time-Resource-Enforcement-and-Independent-Stop-Binding-v0.1.0.md) | `83256f5652673e505982fac3a44b74ea6e25dc34291ce2100c3bfbf8a45099af` | `7fd165685a97b0c1f17980855aed9ef172bb9298d51083ceba6e67dee1c50e19` |
+| [R02-P2-R02-Proportionate-Bootstrap-and-Failure-Closure-Boundary-Review](ECA-01-EXP-01-MDP01-F05-R04-R08-B01-R02-P2-R02-Proportionate-Bootstrap-and-Failure-Closure-Boundary-Review-v0.1.0.md) | `cb5bdc460690b841bf2edfd2a327358c44893bf8bcef9f944dd13189c683b0b6` | `194ce809787b02d8d47c0745ab482648725920b8b23654d7e7cd4ec07ab95420` |
+| [SCP01-Minimal-Systemd-Component-Probe-Plan](ECA-01-EXP-01-R08-B01-SCP01-Minimal-Systemd-Component-Probe-Plan-v0.1.0.md) | `d9e3015bea080aba100b459a53d11ed941609ec6286ff56403e28a80a5ce7fbf` | `d9e3015bea080aba100b459a53d11ed941609ec6286ff56403e28a80a5ce7fbf` |
+| [SCP01-R01-Minimal-Start-Path-and-Target-Preflight-Preparation](ECA-01-EXP-01-R08-B01-SCP01-R01-Minimal-Start-Path-and-Target-Preflight-Preparation-v0.1.0.md) | `4312784c10c5942c0d5a5771b8e840cd8fdababe703f4ca9408b4ecb6077cccf` | `0300c3918306292165222912e0562c55c3b83e050a5a8f9d436faa5f595de98e` |
+
+Die ältere R08-B01-R01-Analyse (Process Topology and Peak Task Accounting Review) ist nur mittelbar über den R02-Plan greifbar. Ihr Status bleibt UNDETERMINED. Eine eigenständige Originalquelle fehlt. P2-R01 und P2-R02 sind laut Herkunftsvermerk jeweils bytegetreu aus dem jeweiligen Chatbericht wiederhergestellte historische Fassungen. Die vorgegebenen Originalwerte beider Berichte und der P1-Anleitung stimmen. Die Prüfsummen belegen die vorliegenden Bytes. Die ursprüngliche Chatübermittlung wurde nicht unabhängig geprüft.
+
+Die P1-Anleitung enthält eine redigierte Sitzungssicht, der Debian-Bericht abstrahiert Auftrag, Slice, Identitäten und Terminalmeldungen. P2-R01 anonymisiert Boot-Kennung und Prozessnamen. SCP01-R01 entfernt private Ablage- und Importnamen. Die Tabelle erfasst auch Änderungen an Markdown-Leerraum. Beide administrativen Anleitungen tragen eine zusätzliche Sperre. Sämtliche Bash-Beispiele bleiben prospektiv und BLOCKED bis zu einer gesonderten Owner-Entscheidung. Die historische P1-Genehmigung galt einmalig. Die abgeschnittene Rückbauzeile bleibt offen.
+
+## Lokale statische Prüfung und CI
+
+SBC-01 bis SBC-05 wurden gegen die jeweiligen Git-Stände geprüft, einschließlich der vorhandenen Positivlisten. Sieben Inventare und zwölf Paketmanifeste im SBC-05-Bestand enthalten zusammen 562 geprüfte Einträge. Hinzu kommen 230 Einträge der zwölf lokalen MDP01-Manifeste. Der isolierte Prüfindex bindet ausschließlich Additionen im Modus 100644. Den Prüf-Tree hält die Owner-Vorlage außerhalb des gehashten Baums fest.
+
+Der unveränderte [Workflow](../.github/workflows/tests.yml) enthält für push und pull_request keine Pfadfilter. Auch ein Dokumentations-Push oder PR kann auf ubuntu-latest mit vollständiger Historie und Python 3.12 die gesamte Testsuite über `PYTHONPATH=src python -m unittest discover -s tests -v` auslösen, einschließlich der PRQ-10-Prüfungen mit historischem HOLD-Checkout. Für SBC-06 erfolgten ausschließlich lokale statische Prüfungen. Der aktuelle Remote-Stand ist ungeprüft.

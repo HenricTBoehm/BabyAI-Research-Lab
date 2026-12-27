@@ -1,0 +1,263 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=26mm,top=24mm,bottom=25mm]{geometry}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{booktabs,tabularx,array}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{hyperref}
+\usepackage{fancyhdr}
+\definecolor{ink}{HTML}{17364A}
+\definecolor{accent}{HTML}{175F67}
+\hypersetup{colorlinks=true,linkcolor=accent,citecolor=accent,urlcolor=accent,
+ pdftitle={Predictive Sufficiency and Representation Collapse in BabyAI H2-J},
+ pdfauthor={Henric T. Boehm (research draft)},pdfsubject={HYB-01 conceptual research note}}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\sffamily\color{ink} BabyAI Research Lab}
+\fancyhead[R]{\small\sffamily HYB-01 $\vert$ Research note}
+\fancyfoot[L]{\small\sffamily v0.1.0 --- Concept only}
+\fancyfoot[R]{\small\thepage}
+\setlength{\headheight}{15pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\allowdisplaybreaks[1]
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{corollary}[theorem]{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\newcommand{\E}{\mathbb E}
+\newcommand{\Pp}{\mathbb P}
+\newcommand{\R}{\mathbb R}
+\newcommand{\Var}{\operatorname{Var}}
+\newcommand{\Cov}{\operatorname{Cov}}
+\newcommand{\tr}{\operatorname{tr}}
+\newcommand{\rank}{\operatorname{rank}}
+\newcommand{\norm}[1]{\left\lVert #1\right\rVert}
+\newcommand{\Dcomp}{\Delta_{\mathrm{comp}}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\begin{document}
+\begin{center}
+{\small\sffamily\color{accent}\bfseries HYB-01 $\vert$ PROSPECTIVE MATHEMATICAL RESEARCH NOTE}\par
+\vspace{8pt}
+{\LARGE\bfseries\color{ink} Predictive Sufficiency and Representation Collapse in BabyAI H2-J}\par
+\vspace{5pt}
+{\large A Brier-risk approach to legitimate compression, action relevance, and developmental learning}\par
+\vspace{9pt}
+{Henric T. B\"ohm --- research draft prepared with AI assistance}\par
+{\small 27 December 2026 $\cdot$ Version 0.1.0 $\cdot$ Author review pending}
+\end{center}
+\begin{abstract}
+A representation can predict its own constant latent target perfectly while retaining no useful distinctions. Conversely, an eight-dimensional latent space may legitimately compress to one dimension. This note develops a task-relative mathematical analysis of the prospective BabyAI H2-J model. We derive an exact decomposition of categorical Brier risk into irreducible outcome uncertainty, information lost through representation, and excess prediction error. A conditional pairwise identity characterizes destructive merging of public histories. We connect the result to action coverage, observable anchoring, scaling ambiguity, conditional variance, finite-history baselines, and multistep predictive sufficiency. Five explicit examples and a delayed-outcome example show why latent error, variance, effective rank, and action sensitivity cannot individually certify non-collapse. The established quadratic-score identity is used as a foundation, not claimed as a new general theorem in scoring-rule theory. The proposed contribution is its explicit, auditable application to the architecture and developmental question. No implementation, learning run or operational qualification is performed.
+\end{abstract}
+\textbf{Disposition.} Concept only. H0 (the statistical learner and its qualification) remains the priority. H2-J, SADL and any later language interface remain prospective. No experiment, deployment, exploration, or pilot is authorized. Existing baseline and governance remain unchanged.
+
+\section{Research question and architecture binding}
+The design question is not whether the representation uses all of its coordinates, but whether it preserves distinctions needed for permitted predictions and actions. We use the two fixed project sources \cite{arch,addendum}. In H2-J the observation alphabet is $\{\mathrm{plain},\mathrm{marked},\mathrm{textured}\}$ and the action alphabet is $\{\mathrm{observe},\mathrm{explore},\mathrm{switch}\}$. A public input $H$ comprises the current observation and up to two completed observation--action pairs, with masks for missing history. The resulting input has 17 components. An eight-dimensional encoder $E$ and action-conditioned predictor $P$ have bounded tanh outputs; a shared affine-softmax readout $D$ produces three probabilities. The target encoder is initialized from the online encoder and updated by exponential moving average (EMA) after the accepted step; its target is detached for differentiation.
+\begin{center}
+\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Module & Architecture & Parameters\\ \midrule
+Online encoder & $17\to16\to8$ & 424\\
+Action-conditioned predictor & $11\to16\to8$ & 328\\
+Shared readout & $8\to3$ & 27\\
+EMA target encoder & $17\to16\to8$ & 424\\ \bottomrule
+\end{tabular}
+\end{center}
+There are 779 gradient-trained and 424 EMA-updated parameters. Let $z=E(H)$, $\widehat z=P(z,A)$, $z^*=\overline E(H^+)$ and $p=D(\widehat z)$. For category $y$, define the unnormalized Brier loss $B(p,y)=\norm{p-e_y}^2$, where $e_y$ is the corresponding unit vector. The specified candidate objective is
+\begin{equation}
+ J=0.50\frac{\norm{\widehat z-z^*}^2}{32}
+    +0.40\frac{B(p,Y)}2+0.10\frac{B(D(z),O)}2.
+ \label{eq:training}
+\end{equation}
+Here $O$ is the current observation and $Y$ the successor. Each normalized term lies in $[0,1]$. The public comparison endpoint is the unnormalized Brier loss on $[0,2]$, not $J$. The weights are illustrative design values, not qualified operational values. No batch-normalized projector or SADL term is present. The specified update is a single committed-experience step, not an unconstrained training loop.
+
+\section{An exact risk decomposition}
+\subsection{Probability space and support}
+Fix a population law for the allowed histories, executed actions, and observed outcomes $(H,A,Y)$. The law may describe a fixed exposure policy; no stationarity of online training is required for the identity below, but conclusions are relative to the chosen law and frozen model. Define
+\[
+ q(H,A)=\E[e_Y\mid H,A],\qquad Z=E(H),\qquad
+ q_Z(Z,A)=\E[e_Y\mid Z,A].
+\]
+Both conditional means are simplex-valued. In the finite-history setting regular conditional probabilities may be taken on positive-probability cells; no claim is made on unsupported histories or actions. For an arbitrary simplex-valued forecast $p=p(Z,A)$ define $R(p)=\E B(p,Y)$.
+
+\begin{theorem}[Three-term Brier decomposition]\label{thm:decomp}
+For every deterministic measurable encoder and every measurable forecast on its representation,
+\begin{align}
+ R(p)={}& \underbrace{\E[1-\norm{q}^2]}_{R_H^*}
+ +\underbrace{\E\norm{q-q_Z}^2}_{\Dcomp}
+ +\underbrace{\E\norm{p-q_Z}^2}_{\Delta_{\mathrm{model}}}.
+ \label{eq:three}
+\end{align}
+The unrestricted optimal predictor given $(Z,A)$ is $q_Z$, unique almost surely. Therefore the smallest risk attainable from $(Z,A)$ is $R_Z^*=R_H^*+\Dcomp$.
+\end{theorem}
+\begin{proof}
+Conditioning on $(H,A)$ gives
+$\E\norm{p-e_Y}^2=\E[1-\norm q^2]+\E\norm{p-q}^2$.
+Since $\sigma(Z,A)\subseteq\sigma(H,A)$, the tower property yields
+$q_Z=\E[q\mid Z,A]$. Writing $p-q=(p-q_Z)+(q_Z-q)$,
+the mixed term has expectation zero by conditioning on $(Z,A)$.
+The identity follows. The last nonnegative term is zero exactly for $p=q_Z$ almost surely.
+\end{proof}
+The first term includes uncertainty that cannot be removed by the permitted two-pair history, even if an unobserved physical state could resolve it. The second isolates information loss under encoding; the last combines approximation, estimation, optimization and the particular predictor/readout factorization. This is the quadratic proper-scoring-rule identity \cite{gneiting}, together with conditional-expectation orthogonality. It is not a new general scoring rule.
+
+\begin{corollary}[Task-relative predictive sufficiency]\label{cor:suff}
+$\Dcomp=0$ if and only if $q(H,A)=q_Z(Z,A)$ almost surely. Equivalently, on the population support the conditional law of $Y$ given $(H,A)$ is determined by $(Z,A)$. In this case encoding adds no Bayes-optimal one-step Brier risk.
+\end{corollary}
+This is a statement about population risk, not the empirical error of the existing 27-parameter readout. The shared readout and bounded predictor need not attain $q_Z$. Indeed, an injective encoder may have $\Dcomp=0$ while $\Delta_{\mathrm{model}}$ remains large.
+
+\subsection{Pairwise cost of merging}
+\begin{proposition}[Within-cell disagreement]\label{prop:pair}
+Let $H,H'$ be conditionally independent draws from the same conditional distribution given $(Z,A)$. Then
+\begin{equation}
+ \Dcomp=\frac12\E\norm{q(H,A)-q(H',A)}^2.
+ \label{eq:pair}
+\end{equation}
+If two histories in a representation-action cell occur with relative probabilities $w$ and $1-w$, their contribution conditional on that cell is $w(1-w)\norm{q_1-q_2}^2$.
+\end{proposition}
+\begin{proof}
+Conditional expansion of the squared difference gives twice the conditional second moment minus twice the squared conditional mean. Taking expectations gives the conditional variance in \eqref{eq:three}. Substitution of a two-point law yields the second statement.
+\end{proof}
+Thus the cost of merging is governed by both the difference in predictive distributions and their exposure weights. Rare but important distinctions may contribute little to an average score. For a finite supported cell, equality of all of its positive-weight predictive distributions is equivalent to zero conditional cost. When two histories have disjoint action support, a comparison at the same action is not identified by the observed law.
+
+\subsection{Current observation versus future relevance}
+The auxiliary observation term asks a different question. Let $q_O(Z)=\E[e_O\mid Z]$. Since $O$ is a deterministic component of $H$, its Bayes risk conditional on $H$ is zero, while its Bayes risk conditional on $Z$ is $\E[1-\norm{q_O}^2]$. It vanishes exactly when the current public symbol is recoverable from $Z$ almost surely. This does not imply preservation of distinctions between histories with the same $O$. Conversely, if the sole future task is insensitive to the current symbol, the observation anchor may preserve information unnecessary for that future task. The architecture explicitly values this additional observable information; its loss should be reported separately.
+
+\section{Finite histories and statistical comparators}
+The original statistical learner uses $(O,A)$, nine nominal contexts. Write $q_O^+(O,A)=\E[e_Y\mid O,A]$.
+Because the allowed $H$ contains $O$, the difference between the ideal current-symbol and ideal full-history risks is exactly
+\begin{equation}
+ R_{O,A}^*-R_H^*
+ = \E\norm{q-q_O^+}^2=:G_H\geq0.
+ \label{eq:history}
+\end{equation}
+This is the population value of additional public history under the given exposure. It can be zero. In general $\sigma(Z,A)$ and $\sigma(O,A)$ are not nested; an encoder which merges current observations need not retain the statistical reference's information. Direct subtraction of \eqref{eq:three} and \eqref{eq:history} gives
+\[
+ R(p)-R_{O,A}^*=\Dcomp+\Delta_{\mathrm{model}}-G_H.
+\]
+Consequently a neural model beats the ideal nine-context predictor only when its compression and model error together are smaller than the additional-history value. The comparison with a finite-sample Dirichlet estimator is different: that estimator has its own excess risk. Neither beating it nor failing to beat it proves encoder sufficiency.
+
+For scale, the two historical slots allow at most
+$3(1+9+9^2)=273$ syntactic histories (length zero, one, or two), with at most 819 history-action cells. These are combinatorial upper bounds, not statements about reachable W0 histories or coverage. The proposed sparse/conditional history-only comparator is therefore scientifically important. It isolates the information advantage of history from the learning and sharing advantage of a neural representation. The conventional neural comparator without latent loss identifies a separate question: does the JEPA objective add value beyond ordinary neural parameter sharing?
+
+\section{Analytical examples and counterexamples}
+The following are exact probability or representation constructions. They are not simulations, actual W0 trajectories, trained parameter configurations, or evidence of operational adequacy. Except for the explicit zero-parameter configuration, feasibility within the precise finite network is not asserted merely by constructing an ideal representation.
+
+\subsection{A. Zero latent error at total collapse}
+Set every encoder, target encoder and predictor parameter to zero and the readout weights and biases to zero. Then $z=\widehat z=z^*=0$ and $p=(1/3,1/3,1/3)$. For every outcome,
+\[
+ J_{\mathrm{lat}}=0,\qquad B(p,Y)=\tfrac23,\qquad
+ J_{\mathrm{pred}}=J_{\mathrm{obs}}=\tfrac13,\qquad J=\tfrac16.
+\]
+The centered covariance is zero and action contrasts vanish. EMA leaves the zero target unchanged. If both current and future marginal categories are uniform, the gradient of the expected loss at this parameter point vanishes: the readout-bias contributions average to zero, its weight gradients vanish at zero input, and the latent gradients vanish at equality. This does not imply stability or invariance under individual stochastic updates. The loss is nonnegative, so a zero latent objective alone supplies no anti-collapse force.
+
+\subsection{B. A low Brier score without predictive distinctions}
+If $Y$ is independent of $(H,A)$ with $q=(0.9,0.05,0.05)$, a constant calibrated predictor $p=q$ attains
+\[
+ R(p)=1-\norm q^2=0.185, \qquad \Dcomp=0.
+\]
+Such a predictor is attainable by a constant softmax with logarithmic biases. For uniform outcomes the corresponding number is $2/3$; for deterministic outcomes the ideal infimum is zero (finite softmax logits cannot give exactly one-hot outputs). Hence neither a small Brier score nor constant latents alone imply a defective predictor. If $q$ is only the marginal distribution but the true conditional law differs, the same constant predictor incurs additional risk; this distinction is precisely \eqref{eq:three}. The current-observation anchor may still require information even when the future task does not.
+
+\subsection{C. One dimension can separate all three symbols}
+Let $0<c<1$ and represent the three current symbols by scalars $s=-c,0,c$, with seven zero coordinates. Under equal exposure the covariance trace is $2c^2/3$ and rank is one. An affine readout with logits
+\[
+ (-Ks-Kc/2,\quad 0,\quad Ks-Kc/2),\qquad K>0,
+\]
+assigns the correct largest logit to each symbol; its Brier loss tends to zero as $K\to\infty$. If the next-symbol distribution depends only on the current symbol and action, the scalar representation is sufficient for the one-step task. In a deterministic transition toy model where a predictor returns the correct successor scalar, the latent error is also zero. This last assertion is representation-level, not a proof of exact network interpolation. A rank-one diagnostic must not reject this representation on geometric grounds alone.
+
+\subsection{D. Eight well-conditioned coordinates can be irrelevant}
+Let $Z=c(\epsilon_1,\ldots,\epsilon_8)$ with independent equiprobable signs. Then $\Cov(Z)=c^2I_8$, trace $8c^2$, and entropy effective rank eight. If the signs are persistent nuisance variables independent of the predictive law and the predictor reproduces them, latent error is zero. A uniform decoder on a uniform future has Brier risk $2/3$. In this simple nuisance-only case no extra information exists, so $\Dcomp=0$ despite total irrelevance of the encoded variation. If an additional public history bit determines a balanced binary future and is omitted from $Z$, then $\Dcomp=1/2$ while all eight covariance eigenvalues stay unchanged. These abstract variables are not claimed to be simultaneously realizable in a particular W0 history distribution.
+
+\subsection{E. Distinctions lost within a current symbol}
+Let histories $h_1,h_2$ with identical current symbol be equiprobable, and consider two actions with equal exposure in both histories. Define the deterministic successors as follows.
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+History & observe & switch\\ \midrule
+$h_1$ & plain & marked\\
+$h_2$ & marked & plain\\ \bottomrule
+\end{tabular}
+\end{center}
+Merge the two histories. For each action the optimal encoded forecast is $(1/2,1/2,0)$ and the unrestricted full-history Bayes risk is zero. Proposition~\ref{prop:pair} gives $\Dcomp=(1/2)(1/2)\cdot2=1/2$. The observation anchor can still be arbitrarily accurate on this shared current symbol. Other contexts could make the global rank and variance large. An encoder that ignores the hidden distinction collapses relevant history despite an adequate current-symbol readout.
+
+\subsection{F. Mean prediction and irreducible latent uncertainty}
+With a fixed target encoder let $z^*=+c e_1$ or $-c e_1$ equiprobably conditional on a given $(Z,A)$. The optimal deterministic squared-error predictor is $0$, with $\E J_{\mathrm{lat}}=c^2/32$. The full conditional categorical law of two distinct equiprobable outcomes has Bayes Brier risk $1/2$. A positive latent error therefore does not imply representation failure. The latent mean is not a distribution over latent successors, and a nonlinear readout of that mean need not equal the true categorical conditional distribution. These are separate approximation and uncertainty questions.
+
+\section{Geometric diagnostics: information versus scale}
+Let $C=\Cov(Z)$ have nonnegative eigenvalues $\lambda_i$ ($i=1,\ldots,8$), with $V=\tr C$. One possible entropy effective rank is
+\[
+ r_{\mathrm{eff}}(C)=\exp\left(-\sum_{\lambda_i>0}
+ \frac{\lambda_i}{V}\log\frac{\lambda_i}{V}\right)
+ \quad(V>0),
+\]
+with the explicit convention $r_{\mathrm{eff}}(0)=0$. This definition is chosen for the present analysis; the project does not prescribe an operational threshold. A large common feature component may dominate uncentered energy while centered variation remains small. For this reason one may record the ratio
+$V/(V+\norm{\E Z}^2)$ when the denominator is positive, as well as centered eigenvalues themselves.
+For $Z\mapsto cZ$, $c>0$, covariance scales by $c^2$ but effective rank does not change. Simultaneous scaling of a latent prediction and its target scales latent squared error by $c^2$. At the representation level, a linear readout $W$ can be inversely rescaled to $W/c$ without changing logits (bias unchanged). Exact rescaling is not guaranteed by the finite tanh topology and no bound on arbitrarily large readout weights is asserted. Nonetheless the ambiguity demonstrates why small raw latent error and a high normalized rank cannot certify informative amplitude.
+For $n\geq1$ centered samples, $\rank \widehat C\leq \min(8,n-1)$. Repetition of the same input provides no additional distinct representation points. Further, an empirical spectrum is relative to the chosen sampling weights, not a universal characteristic of the encoder. Correlated observations, rare histories, and sparse action support undermine unqualified estimates.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}lYYYY@{}}
+\toprule
+Case & Latent loss & Brier risk & Rank & Interpretation\\ \midrule
+A & 0 & $2/3$ & 0 & Total geometric collapse\\
+B & 0 possible & 0.185 & 0 & Sufficient for stated future law\\
+C & 0 possible & $\to0$ & 1 & Legitimate compression\\
+D, omitted bit & 0 possible & $\ge1/2$ & 8 & Irrelevant diversity\\
+E & Not diagnostic & $\ge1/2$ & Unfixed & Harmful history merging\\
+F & $c^2/32$ & $1/2$ optimal & Unfixed & Irreducible uncertainty\\
+\bottomrule
+\end{tabularx}
+\end{center}
+The Brier entries are ideal or specified example risks, not measurements of H2-J. Case B refers to the future task alone. Case E concerns the chosen two-action distribution.
+
+\section{Action relevance and the limit of one-step sufficiency}
+For two actions $a,b$ with adequate common support, define the true and predicted contrasts
+\[
+ d_{ab}(h)=q(h,a)-q(h,b),\qquad
+ \widehat d_{ab}(h)=p(E(h),a)-p(E(h),b).
+\]
+A useful observable sensitivity summary for three actions is
+$S_{\mathrm{act}}(h)=\frac13\sum_{a<b}\norm{\widehat d_{ab}(h)}^2$, between zero and two. It is not a loss by itself. A more discriminating diagnostic is $\norm{\widehat d_{ab}-d_{ab}}^2$. By the elementary inequality $\norm{u-v}^2\leq2\norm u^2+2\norm v^2$ it is bounded pointwise by twice the sum of prediction errors for those actions. This explains why reliable conditional forecasts already constrain contrast error, but only where comparisons are identified. The true environment may be action invariant. Positive sensitivity in that case would be spurious. In a deterministic shadow policy, some action counterfactuals may never be observed. An observational conditional distribution is not automatically an interventional distribution; identifying the latter requires appropriate design and support. No unexecuted action is a committed experience.
+
+\subsection{Illustrative delayed-outcome counterexample}
+Let a previous public symbol reveal a bit $b\in\{0,1\}$, equally likely. At the present decision the visible symbol is identical for both values of $b$. For a fixed admissible action sequence, the next observation is identical for both histories, but the second subsequent observation equals $b$ (encoded by two distinct categorical symbols). An encoder can merge these histories without one-step Bayes loss at the present decision and yet lose information for prediction of the two-step outcome. Its two-step compression cost under equal exposure is $1/2$. This abstract construction neither asserts W0's dynamics nor requires using imagined trajectories as real experience.
+
+For a fixed action sequence (when meaningful and supported), a stronger equivalence would require matching the conditional laws of future observation sequences, not just the next outcome. Alternatively, in a controlled Markov formulation a recursively predictive aggregation must retain enough information about the next representation as well as the next observation. This note does not prove that the two-pair window is such a state. Predictive state representations have long studied action-conditional multistep prediction \cite{psr}; the present proposal is more modest: an auditable, one-step, task-relative diagnostic with an explicit multistep limitation.
+
+\section{SADL, developmental research, and next questions}
+The SADL addendum \cite{addendum} discusses Supply And Demand Loss as a candidate direct upstream constraint; its described failure mechanism involves a common feature component and batch-normalized projection. H2-J currently has no such projector, and sample-by-sample updates supply no reliable batch covariance estimate from one sample. The external SADL method and its empirical efficacy have not been independently verified here; the project addendum is the binding source of this discussion. VICReg \cite{vicreg} provides a known variance/covariance regularization comparison, not a proof of task relevance in this architecture. A regularizer can increase variation while failing to reduce \(\Dcomp\), or can penalize an appropriate invariance.
+
+Theorem~\ref{thm:decomp} also clarifies a limitation for a putative supply/demand measure: upstream geometric capacity is not equivalent to downstream statistically useful distinctions. Arbitrarily substituting effective rank for supply and Brier improvement for demand would define a new objective, not faithfully instantiate SADL. Such a loss is not proposed here.
+
+\textbf{Prospective diagnostic principles (no execution authorization).}
+\begin{enumerate}
+\item Keep H0 as the independent, interpretable reference. Separate the value of more history, neural sharing, and the latent loss by comparisons already specified in H2-J; use the identical chronological, verified stream and report actual coverage.
+\item Evaluate frozen versions of encoder, target, predictor and readout on a predeclared supported population or held-out set. Report absolute variance, centered eigenvalues, effective rank with zero convention, relative variation, and sample size. Distinguish across-symbol and within-symbol variation.
+\item Report prequential Brier scores on the original scale, calibration, current-symbol reconstruction, and action/history contrasts. Do not equate loss change in moving latent coordinates with original local Brier progress.
+\item Treat $\Dcomp$ as a population estimand or conceptual criterion, not a statistic automatically identifiable from a single stream. A matched history-only oracle is unavailable in general; estimation of conditional distributions, cross-fitted predictors, confidence bounds and sparse strata require a separately designed study. Compare both average and context-resolved errors; do not make unsupported counterfactual claims.
+\item Distinguish detection, prevention and recovery. No rank or loss threshold is selected here. Only a documented failure mode warrants investigation of a regularizer under matched information and compute constraints. No evaluation leakage or relabeling of experience.
+\end{enumerate}
+These principles are hypotheses and evaluation considerations. They do not alter the prospective loss, network dimensions, authority boundary, single-update contract, or existing release rules. A scientific negative result for a valid model is not an operational failure by itself. A corrupt or invalid experience/protocol remains a separate HOLD condition.
+
+\section{Conclusion and disposition}
+The principal observation is that a representation should preserve predictive distinctions, not maximize the number of active coordinates. A low-rank representation can be sufficient; a full-rank representation can retain noise and discard the relevant history. The conditional Brier risk gap gives an exact theoretical criterion on the given distribution. Geometric diagnostics, observation anchoring and action contrasts remain complementary rather than individually conclusive. The finite network, partial history, nonstationary experience and unsupported actions prevent us from claiming that this criterion is already empirically certified for BabyAI.
+
+The further scientific question is whether H2-J learns a better representation than its equally informed statistical and conventional neural alternatives, at acceptable resource and reproducibility cost. An eventual developmental agent should be able to forget irrelevant distinctions without losing the distinctions required for learning and action. This remains a prospective research objective, not a result of a running BabyAI agent.
+
+\vspace{4pt}
+\textbf{Scope of this note:} analytical derivations and conceptual counterexamples only. The theoretical identities have been checked algebraically, not independently peer reviewed or formally verified in Lean. No claim of priority for standard probability identities. No model code, numerical learning tests, infrastructure decisions, or operational release. H0 remains primary.
+
+\textbf{Unchanged dispositions:} EXP-G02 HOLD; EXP-G03 NOT AUTHORIZED; PRQ-10 HOLD-NOT-AUTHORIZED.
+\begin{thebibliography}{9}
+\bibitem{arch} H. T. B\"ohm. \emph{BabyAI --- HYB-01: JEPA-Inspired Neural Learner Architecture}, v0.1.0, 25 December 2026. Project specification, sections 2--5 and 8.
+\href{https://github.com/HenricTBoehm/BabyAI-Research-Lab/commit/8a3995795a81da17a2a9eba09de53e9d6c5eef45}{Commit 8a3995795a81da17a2a9eba09de53e9d6c5eef45}.
+\bibitem{addendum} H. T. B\"ohm. \emph{BabyAI --- HYB-01: LLM--JEPA Integration, SADL and Collapse Prevention}, v0.1.0, 25 December 2026. Project addendum, sections 4--7.
+\href{https://github.com/HenricTBoehm/BabyAI-Research-Lab/commit/f7f85f1cac69d67a7121722473c629dc2966045d}{Commit f7f85f1cac69d67a7121722473c629dc2966045d}.
+\bibitem{gneiting} T. Gneiting and A. E. Raftery. Strictly Proper Scoring Rules, Prediction, and Estimation. \emph{Journal of the American Statistical Association}, 102(477), 359--378, 2007. \href{https://doi.org/10.1198/016214506000001437}{doi:10.1198/016214506000001437}.
+\bibitem{psr} M. L. Littman, R. S. Sutton and S. Singh. Predictive Representations of State. \emph{Advances in Neural Information Processing Systems 14}, 2001 conference.
+\href{https://papers.neurips.cc/paper_files/paper/2001/file/1e4d36177d71bbb3558e43af9577d70e-Paper.pdf}{Proceedings paper}.
+\bibitem{vicreg} A. Bardes, J. Ponce and Y. LeCun. VICReg: Variance-Invariance-Covariance Regularization for Self-Supervised Learning. ICLR 2022. \href{https://arxiv.org/abs/2105.04906}{arXiv:2105.04906}.
+\end{thebibliography}
+\end{document}
